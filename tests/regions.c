@@ -10,6 +10,8 @@
 // neoRegionNames has it, its size and the CRC-32 of its contents, as MAME left the region once loaded and
 // decrypted (tools/mameregions.lua). Sets whose zip isn't in the folder are passed over; a set on a board
 // arqNEO doesn't load yet is counted apart. The main BIOS is compared only for a set that brings its own.
+// A region that holds a file nobody has dumped is passed over too: MAME fills what it doesn't load with
+// random bytes when its debugger is on, as it is for the reference.
 
 #include "sets.h"
 #include "zip.h"
@@ -18,6 +20,20 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+// Whether the set loads a file never dumped into the region.
+static bool undumped(const struct NeoSet* set, int region) {
+	int in = -1;
+	for (unsigned i = 0; i < set->count; i++) {
+		const struct NeoStep* s = &neoSteps[set->first + i];
+		if (s->op == NEO_STEP_REGION) {
+			in = s->region;
+		} else if (s->op == NEO_STEP_LOAD && in == region && (s->flags & NEO_ROM_NODUMP)) {
+			return true;
+		}
+	}
+	return false;
+}
 
 int main(int argc, char** argv) {
 	if (argc != 3) {
@@ -29,7 +45,7 @@ int main(int argc, char** argv) {
 		fprintf(stderr, "regions: %s couldn't be read\n", argv[1]);
 		return 2;
 	}
-	int sets = 0, absent = 0, notLoaded = 0, wrong = 0, checked = 0, unknown = 0;
+	int sets = 0, absent = 0, notLoaded = 0, wrong = 0, checked = 0, unknown = 0, undumpedRegions = 0;
 	uint32_t current = 0;
 	bool loaded = false;
 	struct NeoGame g;
@@ -76,6 +92,10 @@ int main(int argc, char** argv) {
 		if (r == NEO_R_SETBIOS && !d->data) {
 			continue;
 		}
+		if (undumped(g.set, r)) {
+			undumpedRegions++;
+			continue;
+		}
 		checked++;
 		uint32_t const have = d->data ? (uint32_t) mz_crc32(MZ_CRC32_INIT, d->data, d->size) : 0;
 		if (!d->data || d->size != size || have != crc) {
@@ -86,7 +106,7 @@ int main(int argc, char** argv) {
 	}
 	neoGameFree(&g);
 	fclose(ref);
-	printf("%d sets: %d not in the folder, %d not loaded; %d regions compared, %d wrong%s\n", sets, absent, notLoaded, checked,
-		wrong, unknown ? " (and regions of names unknown)" : "");
+	printf("%d sets: %d not in the folder, %d not loaded; %d regions compared, %d wrong; %d holding an undumped file passed over%s\n",
+		sets, absent, notLoaded, checked, wrong, undumpedRegions, unknown ? " (and regions of names unknown)" : "");
 	return wrong ? 1 : 0;
 }
