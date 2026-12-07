@@ -4,27 +4,171 @@
 
 // neorun runs a cartridge without a frontend:
 //
-//   neorun [-f frames] [-aes] [-bios n] [-system folder] [-q] game.zip|game.neo
+//   neorun [-f frames] [-aes] [-bios n] [-system folder] [-q] [-ppm prefix] [-every n] [-wav file]
+//          [-ymlog file] [-iolog file] [-z80log file] [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss]
+//          [-press keys@from-to]... game.zip|game.neo
 //
 // It loads the cartridge as the core does (a set's zip with its parent's beside it, or a .neo file) and
 // the BIOS (beside it, or in the system folder), prints the board and each region with its size and
 // CRC-32 (not with -q), runs the frames asked for (none by default) and prints a hash of the last
-// frame's picture and of all the sound. -aes plays it on the AES; -bios picks the BIOS by its index in
-// neoBiosFiles (src/sets.inc).
+// frame's picture and of all the sound.
+//
+//   -aes            plays it on the AES
+//   -bios n         picks the BIOS by its index in neoBiosFiles (src/sets.inc)
+//   -ppm prefix     writes the last frame to prefix.ppm, or with -every n every nth frame to
+//                   prefix-FRAME.ppm
+//   -wav file       writes all the sound to a WAV file at the chip's rate
+//   -ymlog file     logs every write to the YM2610's ports (the master clock, the port and the byte),
+//                   every sound command the 68000 sends (the clock, C and the command) and every reply
+//                   the Z80 sets (R)
+//   -iolog file     logs the 68000's writes to 0x300000-0x3fffff (the clock, the address and the data)
+//   -z80log file    logs the Z80's memory writes (the clock, the address and the byte)
+//   -state n        saves a state after frame n, plays on, then loads it and plays the same frames
+//                   again: their pictures and sound must be the same
+//   -rtc when       sets the calendar: now (the host's local time, as MAME sets its own) or
+//                   YYYY-MM-DD-hh:mm:ss
+//   -press keys@from-to  holds inputs over frames from-to (counted from 1): keys is a list joined by +
+//                   of coin1-coin4, service, test, start1, start2, select1, select2, and up, down,
+//                   left, right, a, b, c, d with the player after them (a1, left2)
+//
+// The logs' times are master clocks since power. The Z80's are where it reaches the bus here, a bus
+// cycle's end; MAME's logs (tools/mamelog.lua) put its start, 3 T states sooner for memory and 4 for
+// I/O. tools/mamecmp.sh compares the two.
 
 #include "neo.h"
+#include "machine.h"
 #include "miniz.h"
 
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+
+struct Press {
+	long from, to;
+	struct NeoInput input;
+};
+
+static bool parsePress(const char* text, struct Press* press) {
+	char keys[256];
+	if (sscanf(text, "%255[^@]@%ld-%ld", keys, &press->from, &press->to) != 3) {
+		return false;
+	}
+	memset(&press->input, 0, sizeof(press->input));
+	static const char* const directions[8] = {"up", "down", "left", "right", "a", "b", "c", "d"};
+	for (char* key = strtok(keys, "+"); key; key = strtok(NULL, "+")) {
+		struct NeoInput* const in = &press->input;
+		int n;
+		if (sscanf(key, "coin%d", &n) == 1 && n >= 1 && n <= 4) {
+			in->coin |= (uint8_t) (1 << (n - 1));
+		} else if (!strcmp(key, "service")) {
+			in->service = 1;
+		} else if (!strcmp(key, "test")) {
+			in->test = 1;
+		} else if (sscanf(key, "start%d", &n) == 1 && (n == 1 || n == 2)) {
+			in->start |= (uint8_t) (1 << (n - 1));
+		} else if (sscanf(key, "select%d", &n) == 1 && (n == 1 || n == 2)) {
+			in->select |= (uint8_t) (1 << (n - 1));
+		} else {
+			size_t const length = strlen(key);
+			int k = 0;
+			for (; k < 8; k++) {
+				size_t const l = strlen(directions[k]);
+				if (length == l + 1 && !strncmp(key, directions[k], l) && (key[l] == '1' || key[l] == '2')) {
+					in->joypad[key[l] - '1'] |= (uint8_t) (1 << k);
+					break;
+				}
+			}
+			if (k == 8) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+// The inputs held at frame f.
+static void setInput(const struct Press* presses, int count, long f) {
+	memset(&neoInput, 0, sizeof(neoInput));
+	for (int p = 0; p < count; p++) {
+		if (f >= presses[p].from && f <= presses[p].to) {
+			const struct NeoInput* const in = &presses[p].input;
+			neoInput.joypad[0] |= in->joypad[0], neoInput.joypad[1] |= in->joypad[1];
+			neoInput.start |= in->start, neoInput.select |= in->select, neoInput.coin |= in->coin;
+			neoInput.service |= in->service, neoInput.test |= in->test;
+		}
+	}
+}
+
+static FILE* ymLog;
+
+static void logYm(uint64_t clock, unsigned port, uint8_t data) {
+	fprintf(ymLog, "%llu %u %02x\n", (unsigned long long) clock, port, data);
+}
+
+static void logCommand(uint64_t clock, uint8_t command) {
+	fprintf(ymLog, "%llu C %02x\n", (unsigned long long) clock, command);
+}
+
+static void logReply(uint64_t clock, uint8_t reply) {
+	fprintf(ymLog, "%llu R %02x\n", (unsigned long long) clock, reply);
+}
+
+static FILE* ioLog;
+
+static void logIo(uint64_t clock, uint32_t address, uint16_t data, unsigned size) {
+	fprintf(ioLog, "%llu %06x %04x\n", (unsigned long long) clock, (unsigned) address, size == 2 ? data : (address & 1 ? data & 0xff : data >> 8));
+}
+
+static FILE* z80Log;
+
+static void logZ80(uint64_t clock, uint16_t address, uint8_t data) {
+	fprintf(z80Log, "%llu %04x %02x\n", (unsigned long long) clock, address, data);
+}
+
+static void put32(uint8_t* p, uint32_t v) {
+	p[0] = (uint8_t) v, p[1] = (uint8_t) (v >> 8), p[2] = (uint8_t) (v >> 16), p[3] = (uint8_t) (v >> 24);
+}
+
+// A 16-bit stereo WAV's header at the chip's rate, rounded (55,556 Hz).
+static void writeWavHeader(FILE* f, uint32_t samples) {
+	uint8_t h[44] = {'R', 'I', 'F', 'F', 0, 0, 0, 0, 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ', 16, 0, 0, 0, 1, 0, 2, 0};
+	uint32_t const rate = (uint32_t) (NEO_AUDIO_RATE + 0.5);
+	put32(h + 4, 36 + samples * 4);
+	put32(h + 24, rate);
+	put32(h + 28, rate * 4);
+	h[32] = 4, h[34] = 16;
+	memcpy(h + 36, "data", 4);
+	put32(h + 40, samples * 4);
+	fseek(f, 0, SEEK_SET);
+	fwrite(h, 1, sizeof(h), f);
+}
+
+static void writePpm(const char* path) {
+	FILE* f = fopen(path, "wb");
+	if (!f) {
+		fprintf(stderr, "neorun: can't write %s\n", path);
+		return;
+	}
+	fprintf(f, "P6\n%d %d\n255\n", NEO_VIDEO_WIDTH, NEO_VIDEO_HEIGHT);
+	for (int i = 0; i < NEO_VIDEO_WIDTH * NEO_VIDEO_HEIGHT; i++) {
+		uint8_t const rgb[3] = {(uint8_t) (neoVideo[i] >> 16), (uint8_t) (neoVideo[i] >> 8), (uint8_t) neoVideo[i]};
+		fwrite(rgb, 1, 3, f);
+	}
+	fclose(f);
+}
 
 int main(int argc, char** argv) {
-	static const char usage[] = "usage: neorun [-f frames] [-aes] [-bios n] [-system folder] [-q] game.zip|game.neo\n";
-	long frames = 0;
+	static const char usage[] = "usage: neorun [-f frames] [-aes] [-bios n] [-system folder] [-q] [-ppm prefix] [-every n] "
+		"[-wav file] [-ymlog file] [-iolog file] [-z80log file] [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss] [-press keys@from-to]... game.zip|game.neo\n";
+	long frames = 0, every = 0, stateAt = 0;
 	const char* path = NULL;
+	const char* ppm = NULL;
+	const char* wav = NULL;
 	bool quiet = false;
+	static struct Press presses[64];
+	int pressCount = 0;
 	struct NeoConfig config = {NEO_SYSTEM_MVS, -1, NULL};
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-f") && i + 1 < argc) {
@@ -37,6 +181,46 @@ int main(int argc, char** argv) {
 			config.systemFolder = argv[++i];
 		} else if (!strcmp(argv[i], "-q")) {
 			quiet = true;
+		} else if (!strcmp(argv[i], "-ppm") && i + 1 < argc) {
+			ppm = argv[++i];
+		} else if (!strcmp(argv[i], "-ymlog") && i + 1 < argc) {
+			ymLog = fopen(argv[++i], "w");
+			neoYmTrace = ymLog ? logYm : NULL;
+			neoCommandTrace = ymLog ? logCommand : NULL;
+			neoReplyTrace = ymLog ? logReply : NULL;
+		} else if (!strcmp(argv[i], "-rtc") && i + 1 < argc) {
+			// The calendar: now (the host's local time, as MAME sets it) or YYYY-MM-DD-hh:mm:ss.
+			const char* const when = argv[++i];
+			struct tm t = {0};
+			time_t now = time(NULL);
+			if (!strcmp(when, "now")) {
+				localtime_r(&now, &t);
+			} else if (sscanf(when, "%d-%d-%d-%d:%d:%d", &t.tm_year, &t.tm_mon, &t.tm_mday, &t.tm_hour, &t.tm_min, &t.tm_sec) == 6) {
+				t.tm_year -= 1900, t.tm_mon -= 1;
+				now = mktime(&t);  // works out the weekday
+				localtime_r(&now, &t);
+			} else {
+				fprintf(stderr, "%s", usage);
+				return 1;
+			}
+			neoRtcSet(t.tm_year + 1900, t.tm_mon + 1, t.tm_mday, t.tm_wday, t.tm_hour, t.tm_min, t.tm_sec);
+		} else if (!strcmp(argv[i], "-z80log") && i + 1 < argc) {
+			z80Log = fopen(argv[++i], "w");
+			neoZ80WriteTrace = z80Log ? logZ80 : NULL;
+		} else if (!strcmp(argv[i], "-iolog") && i + 1 < argc) {
+			ioLog = fopen(argv[++i], "w");
+			neoIoTrace = ioLog ? logIo : NULL;
+		} else if (!strcmp(argv[i], "-state") && i + 1 < argc) {
+			stateAt = strtol(argv[++i], NULL, 0);
+		} else if (!strcmp(argv[i], "-wav") && i + 1 < argc) {
+			wav = argv[++i];
+		} else if (!strcmp(argv[i], "-every") && i + 1 < argc) {
+			every = strtol(argv[++i], NULL, 0);
+		} else if (!strcmp(argv[i], "-press") && i + 1 < argc && pressCount < 64) {
+			if (!parsePress(argv[++i], &presses[pressCount++])) {
+				fprintf(stderr, "neorun: can't read the keys %s\n", argv[i]);
+				return 2;
+			}
 		} else if (argv[i][0] != '-' && !path) {
 			path = argv[i];
 		} else {
@@ -69,9 +253,63 @@ int main(int argc, char** argv) {
 		}
 	}
 	uint32_t sound = 0;
-	for (long f = 0; f < frames; f++) {
+	FILE* wavFile = NULL;
+	uint32_t wavSamples = 0;
+	if (wav) {
+		wavFile = fopen(wav, "wb");
+		if (!wavFile) {
+			fprintf(stderr, "neorun: can't write %s\n", wav);
+			return 1;
+		}
+		uint8_t header[44] = {0};
+		fwrite(header, 1, sizeof(header), wavFile);  // filled in at the end
+	}
+	uint8_t* state = NULL;
+	uint32_t tail = 0;  // the picture and sound after the state's frame, hashed
+	for (long f = 1; f <= frames; f++) {
+		setInput(presses, pressCount, f);
 		neoRunFrame();
+		if (stateAt > 0 && f >= stateAt) {
+			if (f == stateAt) {
+				state = malloc(neoStateSize());
+				neoStateSave(state);
+			} else {
+				tail = (uint32_t) mz_crc32(tail, (const uint8_t*) neoVideo, sizeof(neoVideo));
+				tail = (uint32_t) mz_crc32(tail, (const uint8_t*) neoAudio, neoAudioCount * 2 * sizeof(int16_t));
+			}
+		}
 		sound = (uint32_t) mz_crc32(sound, (const uint8_t*) neoAudio, neoAudioCount * 2 * sizeof(int16_t));
+		if (wavFile) {
+			fwrite(neoAudio, 2 * sizeof(int16_t), neoAudioCount, wavFile);  // little-endian hosts
+			wavSamples += (uint32_t) neoAudioCount;
+		}
+		if (ppm && every > 0 && f % every == 0) {
+			char name[1024];
+			snprintf(name, sizeof(name), "%s-%05ld.ppm", ppm, f);
+			writePpm(name);
+		}
+	}
+	if (ppm && every <= 0 && frames > 0) {
+		char name[1024];
+		snprintf(name, sizeof(name), "%s.ppm", ppm);
+		writePpm(name);
+	}
+	if (wavFile) {
+		writeWavHeader(wavFile, wavSamples);
+		fclose(wavFile);
+	}
+	if (state) {
+		// The state loaded and the same frames played again: the same picture and sound, or it's wrong.
+		uint32_t again = 0;
+		bool const ok = neoStateLoad(state, neoStateSize());
+		for (long f = stateAt + 1; ok && f <= frames; f++) {
+			setInput(presses, pressCount, f);
+			neoRunFrame();
+			again = (uint32_t) mz_crc32(again, (const uint8_t*) neoVideo, sizeof(neoVideo));
+			again = (uint32_t) mz_crc32(again, (const uint8_t*) neoAudio, neoAudioCount * 2 * sizeof(int16_t));
+		}
+		printf("state at frame %ld: %s (%08x, %08x)\n", stateAt, ok && again == tail ? "the same again" : "DIFFERENT", tail, again);
+		free(state);
 	}
 	if (frames > 0) {
 		printf("%ld frames: picture %08x, sound %08x\n", frames, (uint32_t) mz_crc32(MZ_CRC32_INIT, (const uint8_t*) neoVideo, sizeof(neoVideo)), sound);

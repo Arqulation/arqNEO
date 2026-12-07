@@ -90,6 +90,7 @@ enum NeoSystem { NEO_SYSTEM_MVS, NEO_SYSTEM_AES };
 // A BIOS MAME lists for the MVS (in neogeo.zip) or the AES (aes.zip).
 struct NeoBiosFile {
 	uint8_t system;
+	const char* key;    // MAME's name for it (the BIOS option's value)
 	const char* label;
 	uint32_t name, crc, size;
 };

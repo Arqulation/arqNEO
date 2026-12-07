@@ -282,16 +282,16 @@ def describe(config, configs, seen=()):
 
 
 def bios_list(text, defines):
-	"""The BIOSes MAME lists for the MVS (neogeo.zip) and the AES (aes.zip): (system, label, file name, crc, size)."""
+	"""The BIOSes MAME lists for the MVS (neogeo.zip) and the AES (aes.zip): (system, key, label, file name, crc, size)."""
 	out = []
 
 	def take(system, body):
-		label = None
+		key = label = None
 		for macro, args in flat_calls(body, {k: v for k, v in defines.items() if k.startswith("NEOGEO_UNIBIOS")}):
 			if macro == "ROM_SYSTEM_BIOS":
-				label = args[2].strip('"')
+				key, label = args[1].strip('"'), args[2].strip('"')
 			elif macro == "ROM_LOAD16_WORD_SWAP_BIOS":
-				out.append((system, label, args[1].strip('"'), hash_of(args[4])[0], number(args[3])))
+				out.append((system, key, label, args[1].strip('"'), hash_of(args[4])[0], number(args[3])))
 
 	m = re.search(r"#define NEOGEO_BIOS\s*\\\n((?:[^\n]*\\\n)*[^\n]*)", text)
 	take("NEO_SYSTEM_MVS", m.group(1).replace("\\\n", "\n"))
@@ -358,8 +358,8 @@ def main():
 	print("};")
 	print()
 	print("static const struct NeoBiosFile neoBiosFiles[] = {")
-	for system, label, fname, file_crc, size in bios_list(text, defines):
-		print("\t{%s, %s, 0x%08x, 0x%08x, 0x%x}," % (system, c_string(label), crc(fname), file_crc, size))
+	for system, key, label, fname, file_crc, size in bios_list(text, defines):
+		print("\t{%s, %s, %s, 0x%08x, 0x%08x, 0x%x}," % (system, c_string(key), c_string(label), crc(fname), file_crc, size))
 	print("};")
 
 
