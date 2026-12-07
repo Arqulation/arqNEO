@@ -1,19 +1,22 @@
 # arqNEO
 
-An emulator for SNK's Neo Geo, for ARM and x86 handhelds and desktops: the MVS arcade board, the AES
-console and, later, the Neo Geo CD. The MVS and the AES run their BIOSes and the cartridges on plain
-boards, with sound; the boards with protection at run time, the bootleg boards and the CD come next
-(`docs/PLAN.md` has the order).
+An emulator for SNK's Neo Geo, for ARM and x86 handhelds and desktops: the MVS arcade board (with one
+slot or several), the AES console and, later, the Neo Geo CD. The MVS and the AES run their BIOSes and
+every cartridge board MAME knows, the protected and bootleg boards included, with sound and every kind
+of controls; the CD comes next (`docs/PLAN.md` has the order).
 
 ## Status
 
 | Part | State |
 |---|---|
 | Set loading | MAME 0.289's 282 Neo Geo sets, as MAME names and lays them out: the set's zip, and a clone's parent zip beside it, searched by CRC first and by file name after. |
-| Cartridge decryption | Done once, at load, ported from MAME: the NEO-CMC42 and NEO-CMC50 sprite and fix layer encryption, NEO-CMC50's sound program, NEO-PCM2's samples, the program scrambling of NEO-SMA, NEO-PVC and the 2002 boards, and the overlay board's. Each region is checked against what MAME 0.285 holds after its own decryption (`tests/regions.c`). The bootleg boards aren't done: their sets are refused with a message. |
+| Cartridge decryption | Done once, at load, ported from MAME: the NEO-CMC42 and NEO-CMC50 sprite and fix layer encryption, NEO-CMC50's sound program, NEO-PCM2's samples, the program scrambling of NEO-SMA, NEO-PVC and the 2002 boards, the overlay board's, and the 27 bootleg boards' scrambles. Each region is checked against what MAME 0.285 holds after its own decryption (`tests/regions.c`). |
+| Cartridge chips | What the boards do while the game runs: the bank switch, NEO-SMA (its banks, ID and random numbers), NEO-PVC (its RAM, colour packing and banks), PRO-CT0, the challenge and overlay boards, the battery-backed RAM boards and their own control panel, the fix layer's tile banks, and the bootleg boards' banks and RAM. |
 | .neo files | Read (TerraOnion's format), except for cartridges whose boards do more than bank their program. Not yet checked against a real file. |
 | BIOS | neogeo.zip (MVS) or aes.zip (AES), beside the game or in the frontend's system folder; any of the BIOSes MAME lists, by option. |
-| The board | The 68000 and its memory map, the Z80 and its banks, the interrupts, the watchdog, the LSPC (sprites, shrinking, the fix layer, the timer, auto-animation), the palette, the controls, the memory card, the battery-backed RAM and the MVS's calendar. In step with MAME to the master clock through the BIOS's start-up (`docs/OPEN-QUESTIONS.md`). |
+| The board | The 68000 and its memory map, the Z80 and its banks, the interrupts, the watchdog, the LSPC (sprites, shrinking, the fix layer, the timer, auto-animation), the palette, the memory card, the battery-backed RAM, the MVS's calendar and DIP switches. In step with MAME to the master clock through the BIOS's start-up (`docs/OPEN-QUESTIONS.md`). |
+| Controls | Joysticks, the four-player board, the mahjong panel (on the MVS's 15-pin ports or the AES's port 1), the dial, the trackball and a board's own panel, each wired as MAME's cabinets have them; the sets that need them get them. |
+| Multi-slot boards | The MVS with 2, 4 or 6 slots (MV-2F, MV-4F, MV-6F): a list of sets, one a slot; the BIOS finds them, cycles their attract modes and switches with the next and previous game buttons. |
 | Sound | The YM2610: FM through Arqulators' shared OPN, the SSG, ADPCM-A and ADPCM-B, at the chip's 55.5 kHz. |
 | Save states | Yes; a state saved, played on and loaded plays the same again (`neorun -state`). |
 | Neo Geo CD | Not started. |
@@ -30,17 +33,28 @@ the files MAME marks as bad dumps are counted the same way.
 folder. The content is the set's zip as it is (or a .neo file): the core reads the zip itself (and its
 parent's), so the frontend must not unpack it.
 
-- **Options**: the system (MVS or AES), each one's BIOS, free play (the MVS's DIP switch 7) and the
-  memory card.
+A multi-slot MVS is a text file ending `.mvs` that lists the sets' zips (or .neo files), one a line, in
+slot order: up to six, each path absolute or relative to the list's folder; blank lines and lines
+starting with `#` are skipped. The board has the fewest slots that hold them (2, 4 or 6), the BIOS is
+the MVS's whatever the system option says, and the controls are the first set's. A set that brings its
+own BIOS can't share a board.
+
+- **Options**: the system (MVS or AES), each one's BIOS, the memory card, and the MVS's DIP switches:
+  the setting mode (1), the cabinet's (2) and mahjong panel's (3) switches (by default as the game's
+  cabinet has them), free play (7) and freeze (8).
 - **Controls**: the RetroPad's B, A, Y and X are the Neo Geo's A, B, C and D; Select is a coin on the
-  MVS and Select on the AES; L2 is the MVS's service coin and R2 its test button.
-- **Saves**: the frontend's save file holds the MVS's battery-backed RAM and the memory card. The MVS's
-  calendar starts at the host's time.
+  MVS and Select on the AES; L2 is the MVS's service coin and R2 its test button. The four-player
+  board takes four pads; the mahjong panel the keyboard (A-N, Left Alt Pon, Space Chi, Left Ctrl Kan,
+  Z Ron, Left Shift Reach, 1 Start); the dial and the trackball the mouse or the left stick; a board's
+  own panel the pad, with L, R and R3 its operator's menu, clear credit and hopper out. On a multi-slot
+  board R and L are its next and previous game buttons.
+- **Saves**: the frontend's save file holds the MVS's battery-backed RAM, the memory card and the
+  battery-backed RAM of the cartridges that have it. The MVS's calendar starts at the host's time.
 
 ## Running without a frontend
 
-`build/neorun [-f frames] [-aes] [-bios n] [-system folder] game.zip` says which board the cartridge is
-on and which BIOS was loaded, lists each memory region with its size and CRC-32, then runs the frames
+`build/neorun [-f frames] [-aes] [-bios n] [-system folder] game.zip` (or a `.mvs` list) says which board
+the cartridge is on and which BIOS was loaded, lists each memory region with its size and CRC-32, then runs the frames
 and prints the picture's and the sound's hashes. It also holds inputs over frames, writes pictures and
 the sound, tests save states and logs the processors' writes for `tools/mamecmp.sh`, which compares
 them with MAME's (the list is at the top of `tools/neorun.c`).

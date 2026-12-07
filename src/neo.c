@@ -28,6 +28,7 @@
 //   0xd00000 64 KB of battery-backed RAM, writable while the latch's Q6 is set [nothing]
 // What no chip answers reads as the last word on the data bus.
 
+#include "decrypt.h"
 #include "machine.h"
 #include "neofile.h"
 
@@ -49,8 +50,18 @@ struct NeoRoms neoRoms;
 const uint8_t* neoReadPage[256];
 uint8_t* neoWritePage[256];
 
-static uint8_t vectorPage[0x10000];  // the program's first 64 KB with the BIOS's vectors over its first 128 bytes
+static uint8_t vectorPage[0x10000];   // the program's first 64 KB with the BIOS's vectors over its first 128 bytes
+static uint8_t programPage[0x10000];  // the program's first 64 KB (with what a cartridge's chips put over it)
 static bool loaded;
+
+// The slots: the games in slots 1 on (slot 0's is neoGame), each slot's part of neoRoms, the state of
+// each slot's chips that isn't in `neo` (cartio's, while it's parked) and how many slots the board has.
+static struct NeoGame moreGames[NEO_SLOTS_MAX - 1];
+static struct NeoRoms slotRoms[NEO_SLOTS_MAX];
+static uint8_t* chipState[NEO_SLOTS_MAX];
+static size_t chipStateSize[NEO_SLOTS_MAX];
+static int boardSlots;
+static void switchSlot(int slot);
 
 // Pages
 
@@ -59,15 +70,23 @@ static const uint8_t* romPage(const uint8_t* rom, uint32_t size, uint32_t at) {
 }
 
 static void mapProgram(void) {
-	neoReadPage[0x00] = (neo.latch & NEO_LATCH_CART_VECTORS) ? romPage(neoRoms.p, neoRoms.pSize, 0) : vectorPage;
+	neoReadPage[0x00] = (neo.latch & NEO_LATCH_CART_VECTORS) ? programPage : vectorPage;
 	for (unsigned p = 1; p < 0x10; p++) {
 		neoReadPage[p] = romPage(neoRoms.p, neoRoms.pSize, p << 16);
 	}
+	neoCartMapProgram();
 }
 
-static void mapBank(void) {
+void neoMapBank(void) {
 	for (unsigned p = 0; p < 0x10; p++) {
-		neoReadPage[0x20 + p] = romPage(neoRoms.p, neoRoms.pSize, neo.bankBase + (p << 16));
+		neoReadPage[0x20 + p] = (neoWindowPlain >> p) & 1 ? romPage(neoRoms.p, neoRoms.pSize, neo.bankBase + (p << 16)) : NULL;
+	}
+}
+
+void neoProgramPatch(uint32_t address, uint16_t word) {
+	memcpy(programPage + (address & 0xfffe), &word, 2);
+	if (address >= 0x80) {
+		memcpy(vectorPage + (address & 0xfffe), &word, 2);
 	}
 }
 
@@ -86,11 +105,113 @@ static void mapPages(void) {
 		neoReadPage[p] = neo.ram;
 		neoWritePage[p] = neo.ram;
 	}
-	mapBank();
+	neoMapBank();
 	for (unsigned p = 0xc0; p < 0xd0; p++) {
 		neoReadPage[p] = romPage(neoRoms.bios, neoRoms.biosSize, (p << 16) & (neoRoms.biosSize - 1));
 	}
 	mapBackup();
+}
+
+// Slots
+//
+// A one-slot board's cartridge is slot 0. A multi-slot board (MV-2F, MV-4F, MV-6F) has 2, 4 or 6, one
+// picked at a time by a write to 0x380021: the program, the Z80's program, the fix layer's and the
+// sprites' tiles and the sound samples are then the picked cartridge's. Each cartridge keeps its own
+// chips (its program's bank, its Z80's banks, its protection chips, its RAM); while another is picked
+// they wait in neo.parked and chipState. The board doesn't reset the Z80 or the sound chip for a slot:
+// the BIOS asks the sound driver to wait in its RAM first (command 1), and to start again once the new
+// cartridge's program is in (command 3).
+
+static struct NeoGame* slotGame(int slot) {
+	return slot ? &moreGames[slot - 1] : &neoGame;
+}
+
+// The slot's ROMs and chips put in: neoRoms' cartridge half, the program's first page, the board.
+static void pickSlot(int slot) {
+	const struct NeoRoms* const r = &slotRoms[slot];
+	neoRoms.p = r->p, neoRoms.pSize = r->pSize;
+	neoRoms.m = r->m, neoRoms.mSize = r->mSize;
+	neoRoms.s = r->s, neoRoms.sSize = r->sSize;
+	neoRoms.sprites = r->sprites, neoRoms.spriteMask = r->spriteMask;
+	neoRoms.v1 = r->v1, neoRoms.v1Size = r->v1Size;
+	neoRoms.v2 = r->v2, neoRoms.v2Size = r->v2Size;
+	// What page 0x000000 shows: the program's first 64 KB, and while the BIOS's vectors are picked
+	// those over its first 128 bytes.
+	memset(programPage, 0xff, sizeof(programPage));
+	if (neoRoms.p) {
+		memcpy(programPage, neoRoms.p, neoRoms.pSize < sizeof(programPage) ? neoRoms.pSize : sizeof(programPage));
+	}
+	memcpy(vectorPage, programPage, sizeof(vectorPage));
+	if (neoRoms.bios) {
+		memcpy(vectorPage, neoRoms.bios, 0x80);
+	}
+	struct NeoGame* const g = slotGame(slot);
+	neoCartLoad(g->cart, g->region[NEO_R_S].data, g->region[NEO_R_S].size);
+	neo.lspc.fixBanks = neoCartChips(g->cart).fixBanks;
+}
+
+static void park(int slot) {
+	neo.parked[slot].regs = neo.cart;
+	neo.parked[slot].bankBase = neo.bankBase;
+	memcpy(neo.parked[slot].z80Bank, neo.z80Bank, sizeof(neo.z80Bank));
+	if (chipStateSize[slot]) {
+		neoCartStateSave(chipState[slot]);
+	}
+}
+
+static void unpark(int slot) {
+	neo.cart = neo.parked[slot].regs;
+	neo.bankBase = neo.parked[slot].bankBase;
+	memcpy(neo.z80Bank, neo.parked[slot].z80Bank, sizeof(neo.z80Bank));
+	if (chipStateSize[slot]) {
+		neoCartStateLoad(chipState[slot]);
+	}
+}
+
+// The picked slot's memory mapped for both processors.
+static void mapSlot(void) {
+	mapPages();
+	neoCartRestore();
+	neoZ80Map();
+}
+
+static void switchSlot(int slot) {
+	if (slot == neo.slot) {
+		return;
+	}
+	neoZ80Sync();            // the Z80 caught up on the old cartridge's program
+	neoYmRun(neo.z80Clock);  // and the sound on its samples
+	park(neo.slot);
+	neo.slot = (uint8_t) slot;
+	pickSlot(slot);
+	unpark(slot);
+	mapSlot();
+}
+
+// What the cartridges' own reset does, to each (at power, then at each of the watchdog's), after the
+// Z80's.
+static void resetSlots(bool power) {
+	int const picked = neo.slot;
+	uint8_t start[sizeof(neo.z80Bank)];  // the Z80's banks as its reset left them
+	memcpy(start, neo.z80Bank, sizeof(start));
+	park(picked);
+	for (int slot = boardSlots - 1; slot >= 0; slot--) {
+		neo.slot = (uint8_t) slot;
+		pickSlot(slot);
+		unpark(slot);
+		memcpy(neo.z80Bank, start, sizeof(start));
+		if (power) {
+			neoCartPower();
+			neo.bankBase = neoRoms.pSize > 0x100000 ? 0x100000 : 0;
+		} else {
+			neoCartReset();
+		}
+		park(slot);
+	}
+	neo.slot = (uint8_t) picked;
+	pickSlot(picked);
+	unpark(picked);
+	mapSlot();
 }
 
 // Events
@@ -154,6 +275,11 @@ static void reset(void) {
 	}
 	neoZ80Reset();
 	neoYmPower();
+	if (boardSlots > 1) {
+		resetSlots(false);
+	} else {
+		neoCartReset();
+	}
 	neo68kReset();
 	neo.watchdogDeadline = neo.clock + NEO_WATCHDOG;
 }
@@ -242,7 +368,7 @@ static void setLatch(unsigned output, unsigned value) {
 
 // The P ROM's bank, on the boards with more than 1 MB of program (MAME's rule for a bank past the
 // end: the first).
-static void selectBank(uint16_t data) {
+void neoSelectBank(uint16_t data) {
 	uint32_t const size = neoRoms.pSize;
 	if (size <= 0x100000 && (data & 7)) {
 		return;
@@ -252,48 +378,173 @@ static void selectBank(uint16_t data) {
 		bank = 0;
 	}
 	neo.bankBase = (bank + 1) * 0x100000u;
-	mapBank();
+	neoMapBank();
 }
 
 // Inputs
+//
+// The MVS takes its players' controls through the JAMMA edge connector, where the cabinet's wiring (a
+// device of MAME's bus/neogeo_ctrl) puts joysticks, dials, a trackball or the four-player board, and
+// through two 15-pin ports where the mahjong panel goes; the AES through its two 15-pin ports alone.
+// REG_POUTPUT's bits (neo.outputs) tell them what to give: bits 0-2 port 1's, 3-5 port 2's, all six the
+// edge's. A byte read is active low throughout.
 
-static uint16_t player(int p) {
-	return (uint16_t) (~neoInput.joypad[p] & 0xff);
+static int controls;  // enum NeoControls, the cabinet's (neoControls)
+
+int neoControls(void) {
+	return controls;
 }
 
-// Starts and selects: bit 8 player 1's start, 9 its select, 10 player 2's start, 11 its select; low.
-static uint16_t startSelect(void) {
-	unsigned bits = 0;
-	for (int p = 0; p < 2; p++) {
-		bits |= (unsigned) ((neoInput.start >> p) & 1) << (2 * p);
-		bits |= (unsigned) ((neoInput.select >> p) & 1) << (2 * p + 1);
+uint8_t neoCabinetSwitches(void) {
+	if (neoRoms.aes) {
+		return 0;
 	}
-	return (uint16_t) ((~bits & 15) << 8);
+	switch (controls) {
+	case NEO_CONTROLS_MAHJONG:
+		return 1 << 2;
+	case NEO_CONTROLS_FOUR_PLAYERS:
+		return 1 << 1;
+	default:
+		return 0;
+	}
+}
+
+static void pickControls(void) {
+	controls = neoGame.set ? neoGame.set->controls : NEO_CONTROLS_JOYSTICK;
+	if (neoRoms.aes && controls != NEO_CONTROLS_MAHJONG) {
+		controls = NEO_CONTROLS_JOYSTICK;
+	}
+}
+
+static uint8_t joystick(int p) {
+	return (uint8_t) ~neoInput.joypad[p];
+}
+
+// The mahjong panel's rows that the port's three outputs pick, together.
+static uint8_t mahjongRows(unsigned select) {
+	uint8_t rows = 0xff;
+	for (unsigned r = 0; r < 3; r++) {
+		if ((select >> r) & 1) {
+			rows &= (uint8_t) ~((neoInput.mahjong >> (8 * r)) & 0x7f);
+		}
+	}
+	return rows;
+}
+
+// The edge connector's two player bytes (0x300000 and 0x340000's high bytes).
+static uint8_t edgePlayer(int n) {
+	unsigned const select = neo.outputs & 0x3f;
+	switch (controls) {
+	case NEO_CONTROLS_MAHJONG:
+	case NEO_CONTROLS_PANEL:
+		return 0xff;  // nothing on the edge's player lines
+	case NEO_CONTROLS_FOUR_PLAYERS: {
+		// Output 0 picks players 1 and 2 or 3 and 4; output 2 holds one of their buttons A (or B) down.
+		unsigned const half = select & 1;
+		uint8_t const held = (select & 4) ? (uint8_t) (1u << (half | 4)) : 0;
+		return (uint8_t) (joystick((int) (half << 1) | n) & ~held);
+	}
+	case NEO_CONTROLS_DIAL:
+		if (select & 1) {
+			// The joystick and three buttons; button 1 is wired to bits 4 and 7.
+			unsigned held = neoInput.joypad[n] & 0x7f;
+			if (held & NEO_A) {
+				held |= 0x80;
+			}
+			return (uint8_t) ~held;
+		}
+		return neoInput.dial[n];
+	case NEO_CONTROLS_TRACKBALL:
+		if (n == 0) {
+			return (uint8_t) ~neoInput.trackball[select & 1];  // x or y, as the counter reads it
+		}
+		// The two players' two buttons.
+		return (uint8_t) ~((neoInput.joypad[0] & (NEO_A | NEO_B)) | (neoInput.joypad[1] & (NEO_A | NEO_B)) << 2);
+	default:
+		return joystick(n);
+	}
+}
+
+// The edge's starts: bit 0 player 1's, bit 2 player 2's (the four-player board's output 0 picks players
+// 3 and 4's).
+static unsigned edgeStarts(void) {
+	unsigned start = neoInput.start;
+	switch (controls) {
+	case NEO_CONTROLS_MAHJONG:
+	case NEO_CONTROLS_PANEL:
+		return 0xff;
+	case NEO_CONTROLS_FOUR_PLAYERS:
+		if (neo.outputs & 1) {
+			start >>= 2;
+		}
+		break;
+	case NEO_CONTROLS_TRACKBALL:
+		start &= 1;
+		break;
+	}
+	return ~((start & 1) | (start & 2) << 1) & 0xff;
+}
+
+// The MVS's players 1 and 2: the edge, and on port 1 the mahjong panel.
+static uint8_t mvsPlayer(int n) {
+	uint8_t bits = edgePlayer(n);
+	if (n == 0 && controls == NEO_CONTROLS_MAHJONG) {
+		bits &= mahjongRows(neo.outputs & 7);
+	}
+	return bits;
+}
+
+// The AES's port n + 1: a joystick, whose button D reads held while the port's output 2 is set, or the
+// mahjong panel.
+static uint8_t aesPort(int n) {
+	unsigned const select = (neo.outputs >> (3 * n)) & 7;
+	if (n == 0 && controls == NEO_CONTROLS_MAHJONG) {
+		return mahjongRows(select);
+	}
+	return (uint8_t) (joystick(n) & ((select & 4) ? 0x7f : 0xff));
+}
+
+// Starts and selects at 0x380000: bit 8 player 1's start, 9 its select, 10 player 2's start, 11 its
+// select; low.
+static uint16_t startSelect(void) {
+	unsigned bits;
+	if (neoRoms.aes) {
+		bits = 0;
+		for (int n = 0; n < 2; n++) {
+			unsigned port = ~((neoInput.start >> n & 1) | (neoInput.select >> n & 1) << 1) & 3;
+			if (n == 0 && controls == NEO_CONTROLS_MAHJONG && (neo.outputs & 4)) {
+				port &= ~2u;  // the panel's select reads held while its row 2 is picked
+			}
+			bits |= port << (2 * n);
+		}
+	} else {
+		// The edge's starts; a mahjong panel's start; the 15-pin ports' selects, which a one-slot board's
+		// cabinet leaves unplugged. A multi-slot board has its next and previous game buttons there.
+		bits = edgeStarts() | ~0x05u;
+		if (controls == NEO_CONTROLS_MAHJONG) {
+			bits &= (~neoInput.start & 1) | ~0x03u;
+		}
+		if (boardSlots > 1) {
+			bits &= ~((neoInput.select & 1 ? 0x02u : 0) | (neoInput.select & 2 ? 0x08u : 0));
+		}
+	}
+	return (uint16_t) ((bits & 15) << 8);
 }
 
 static uint16_t memoryCardState(void) {
 	return neoCardPresent() ? 0x0000 : 0x7000;  // bits 12-13 the card's two detect pins, 14 its write protect
 }
 
-static uint16_t romWord(const uint8_t* rom, uint32_t size, uint32_t at, uint16_t open) {
-	if (rom && at + 2 <= size) {
-		uint16_t word;
-		memcpy(&word, rom + at, 2);
-		return word;
-	}
-	return open;
-}
-
 uint16_t neoBusRead(unsigned upper, unsigned lower, uint32_t address) {
 	uint16_t const open = neo68kOpenBus();
 	if (address < 0x100000) {
-		if (address < 0x80 && !(neo.latch & NEO_LATCH_CART_VECTORS)) {
-			return romWord(vectorPage, sizeof(vectorPage), address, open);
+		if (address < 0x10000) {
+			return neoRomWord(neo.latch & NEO_LATCH_CART_VECTORS ? programPage : vectorPage, 0x10000, address, open);
 		}
-		return romWord(neoRoms.p, neoRoms.pSize, address, open);
+		return neoCartRead(upper, lower, address, open);
 	}
 	if (address >= 0x200000 && address < 0x300000) {
-		return romWord(neoRoms.p, neoRoms.pSize, neo.bankBase + (address & 0xfffff), open);
+		return neoCartRead(upper, lower, address, open);
 	}
 	if (address >= 0x400000 && address < 0x800000) {
 		return neoPaletteRead(address);
@@ -303,33 +554,42 @@ uint16_t neoBusRead(unsigned upper, unsigned lower, uint32_t address) {
 		return neoCardRead(upper, address);
 	}
 	if (address >= 0xc00000 && address < 0xd00000) {
-		return romWord(neoRoms.bios, neoRoms.biosSize, address & (neoRoms.biosSize - 1), open);
+		return neoRomWord(neoRoms.bios, neoRoms.biosSize, address & (neoRoms.biosSize - 1), open);
 	}
 	if (address >= 0xd00000 && address < 0xe00000 && !neoRoms.aes) {
-		return romWord(neo.backup, sizeof(neo.backup), address & 0xffff, open);
+		return neoRomWord(neo.backup, sizeof(neo.backup), address & 0xffff, open);
 	}
 	switch (address >> 17) {
 	case 0x18:  // 0x300000
 		if (neoRoms.aes) {
-			return (uint16_t) (player(0) << 8 | (open & 0xff));
+			return (uint16_t) (aesPort(0) << 8 | (open & 0xff));
 		}
 		if (address & 0x80) {
-			return (uint16_t) (0xff00 | (neoInput.test ? 0x00 : 0x80));  // bit 6: 0, a JAMMA cabinet
+			// Bit 6 set on the 4- and 6-slot boards (the BIOS's count of slots: 2, or 4 or 6 by 0x320001's
+			// bit 5).
+			return (uint16_t) (0xff00 | (neoInput.test ? 0x00 : 0x80) | (boardSlots >= 4 ? 0x40 : 0x00));
 		}
-		return (uint16_t) (player(0) << 8 | (~neoInput.dip & 0xff));
+		if (controls == NEO_CONTROLS_PANEL) {
+			return (uint16_t) (joystick(0) << 8 | (~neoInput.dip & 0xff));  // the panel's stick and buttons
+		}
+		return (uint16_t) (mvsPlayer(0) << 8 | (~neoInput.dip & 0xff));
 	case 0x19: {  // 0x320000
 		neoZ80Sync();
 		uint16_t data = (uint16_t) (neo.soundReply << 8);
 		if (!neoRoms.aes) {
-			// Coins 1 and 2, service, coins 3 and 4 (low); bit 5 0, not a 4-slot board; the calendar's TP
-			// and data out.
-			unsigned const coins = (neoInput.coin & 3) | (neoInput.service ? 4 : 0) | (neoInput.coin & 0x0c) << 1;
-			data |= (uint16_t) ((~coins & 0x1f) | neoRtcTp() << 6 | neoRtcData() << 7);
+			// Coins 1 and 2, service, coins 3 and 4 (low); bit 5 set on the 6-slot board; the calendar's TP
+			// and data out. A board with its own panel takes the coins there.
+			unsigned const coins = controls == NEO_CONTROLS_PANEL ? 0 :
+				(neoInput.coin & 3) | (neoInput.service ? 4 : 0) | (neoInput.coin & 0x0c) << 1;
+			data |= (uint16_t) ((~coins & 0x1f) | (boardSlots == 6 ? 0x20 : 0) | neoRtcTp() << 6 | neoRtcData() << 7);
 		}
 		return data;
 	}
 	case 0x1a:  // 0x340000
-		return (uint16_t) (player(1) << 8 | (neoRoms.aes ? (open & 0xff) : 0xff));
+		if (neoRoms.aes) {
+			return (uint16_t) (aesPort(1) << 8 | (open & 0xff));
+		}
+		return (uint16_t) (mvsPlayer(1) << 8 | 0xff);
 	case 0x1c:  // 0x380000
 		return (uint16_t) ((neoRoms.aes ? 0x0000 : 0x8000) | memoryCardState() | startSelect() | 0x00ff);
 	case 0x1e:  // 0x3c0000
@@ -348,14 +608,20 @@ static void ioControl(unsigned offset, uint8_t data) {
 	case 0x08:
 		neo.cardBank = data & 7;
 		break;
+	case 0x10:
+		// The slot, on a multi-slot board (one it hasn't, as MAME has it, ignored).
+		if (data < boardSlots) {
+			switchSlot(data);
+		}
+		break;
 	case 0x28:
 		if (!neoRoms.aes) {
 			neoRtcWrite(data);
 		}
 		break;
 	default:
-		// 0x10 the slot (a 1-slot board), 0x18 and 0x20 the multi-slot boards' displays, 0x30 and 0x70 the
-		// coin counters and lockouts: nothing to show.
+		// 0x18 and 0x20 the boards' LED and EL displays (the credits, the slot), 0x30 and 0x70 the coin
+		// counters and lockouts: nothing to show.
 		break;
 	}
 }
@@ -365,9 +631,7 @@ void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data
 		neoIoTrace(neo.clock, address | !upper, data, upper && lower ? 2 : 1);
 	}
 	if (address >= 0x200000 && address < 0x300000) {
-		if ((address & 0xfffff0) == 0x2ffff0) {
-			selectBank(data);
-		}
+		neoCartWrite(upper, lower, address, data);
 		return;
 	}
 	if (address >= 0x400000 && address < 0x800000) {
@@ -413,10 +677,27 @@ void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data
 	}
 }
 
-_Static_assert(offsetof(struct NeoMachine, card) == offsetof(struct NeoMachine, backup) + 0x10000, "the save file is the two together");
+_Static_assert(offsetof(struct NeoMachine, card) == offsetof(struct NeoMachine, backup) + 0x10000 &&
+	offsetof(struct NeoMachine, cartRam) == offsetof(struct NeoMachine, card) + 0x800 &&
+	sizeof(struct NeoMachine) - offsetof(struct NeoMachine, cartRam) - sizeof(neo.cartRam) < _Alignof(struct NeoMachine),
+	"the save file is the three together, at the end");
 
 uint8_t* neoSaveData(void) {
 	return neo.backup;
+}
+
+size_t neoSaveSize(void) {
+	int slots = 0;  // up to the last slot whose cartridge keeps its RAM
+	for (int slot = 0; loaded && slot < boardSlots; slot++) {
+		if (neoCartChips(slotGame(slot)->cart).battery) {
+			slots = slot + 1;
+		}
+	}
+	return sizeof(neo.backup) + sizeof(neo.card) + (size_t) slots * sizeof(neo.cartRam[0]);
+}
+
+int neoSlots(void) {
+	return loaded ? boardSlots : 1;
 }
 
 void neoCardInsert(bool inserted) {
@@ -429,24 +710,111 @@ void neoClockSet(int year, int month, int day, int weekday, int hour, int minute
 
 // Loading
 
-static bool isNeoFile(const char* path) {
-	size_t const n = strlen(path);
-	return n > 4 && !strcasecmp(path + n - 4, ".neo");
+static bool hasExtension(const char* path, const char* extension) {
+	size_t const n = strlen(path), e = strlen(extension);
+	return n > e && !strcasecmp(path + n - e, extension);
 }
 
-static const uint8_t* region(int r, uint32_t* size) {
-	*size = neoGame.region[r].size;
-	return neoGame.region[r].data;
+bool neoIsSlotList(const char* path) {
+	return hasExtension(path, ".mvs");
+}
+
+// A multi-slot list's sets' paths, in slot order: false with the reason in problem.
+static bool readSlotList(const char* path, char (*paths)[4096], int* count, char* problem, size_t size) {
+	FILE* const f = fopen(path, "r");
+	if (!f) {
+		snprintf(problem, size, "can't open the slot list %s", path);
+		return false;
+	}
+	// A relative path is the list's folder's.
+	size_t folder = strlen(path);
+	while (folder > 0 && path[folder - 1] != '/' && path[folder - 1] != '\\') {
+		folder--;
+	}
+	*count = 0;
+	char line[4096];
+	bool ok = true;
+	while (ok && fgets(line, sizeof(line), f)) {
+		char* start = line;
+		while (*start == ' ' || *start == '\t') {
+			start++;
+		}
+		size_t n = strlen(start);
+		while (n > 0 && (start[n - 1] == '\n' || start[n - 1] == '\r' || start[n - 1] == ' ' || start[n - 1] == '\t')) {
+			start[--n] = 0;
+		}
+		if (!n || *start == '#') {
+			continue;
+		}
+		if (*count == NEO_SLOTS_MAX) {
+			snprintf(problem, size, "the slot list %s has more than %d sets", path, NEO_SLOTS_MAX);
+			ok = false;
+			break;
+		}
+		bool const absolute = *start == '/' || *start == '\\' || (n > 1 && start[1] == ':');
+		int const written = absolute ? snprintf(paths[*count], sizeof(paths[0]), "%s", start)
+		                             : snprintf(paths[*count], sizeof(paths[0]), "%.*s%s", (int) folder, path, start);
+		if (written < 0 || (size_t) written >= sizeof(paths[0])) {
+			snprintf(problem, size, "a path in the slot list %s is too long", path);
+			ok = false;
+			break;
+		}
+		(*count)++;
+	}
+	fclose(f);
+	if (ok && !*count) {
+		snprintf(problem, size, "the slot list %s names no sets", path);
+		ok = false;
+	}
+	return ok;
+}
+
+static const uint8_t* region(const struct NeoGame* g, int r, uint32_t* size) {
+	*size = g->region[r].size;
+	return g->region[r].data;
 }
 
 bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, size_t size) {
 	neoUnload();
-	bool const ok = isNeoFile(path) ? neoFileLoad(&neoGame, path) : neoGameLoad(&neoGame, path);
-	if (!ok) {
-		snprintf(problem, size, "%s", neoGame.problem);
-		neoGameFree(&neoGame);
-		return false;
+	*problem = 0;
+	static char paths[NEO_SLOTS_MAX][4096];
+	int count = 1;
+	bool const list = neoIsSlotList(path);
+	if (list) {
+		if (config->system == NEO_SYSTEM_AES) {
+			snprintf(problem, size, "a multi-slot board is an MVS's: the AES takes one cartridge");
+			return false;
+		}
+		if (!readSlotList(path, paths, &count, problem, size)) {
+			return false;
+		}
+	} else {
+		snprintf(paths[0], sizeof(paths[0]), "%s", path);
 	}
+	for (int slot = 0; slot < count; slot++) {
+		struct NeoGame* const g = slotGame(slot);
+		bool const neoFile = hasExtension(paths[slot], ".neo");
+		bool const ok = neoFile ? neoFileLoad(g, paths[slot]) : neoGameLoad(g, paths[slot]);
+		if (ok && !neoFile) {
+			neoBootlegFold(g);
+		}
+		if (!ok) {
+			if (list) {
+				snprintf(problem, size, "slot %d (%s): %s", slot + 1, paths[slot], g->problem);
+			} else {
+				snprintf(problem, size, "%s", g->problem);
+			}
+			neoUnload();
+			return false;
+		}
+		if (list && g->region[NEO_R_SETBIOS].data) {
+			snprintf(problem, size, "slot %d (%s): the set brings its own BIOS, so it needs a board to itself",
+				slot + 1, paths[slot]);
+			neoUnload();
+			return false;
+		}
+	}
+	boardSlots = !list ? 1 : count <= 2 ? 2 : count <= 4 ? 4 : 6;
 	bool const ownBios = neoGame.region[NEO_R_SETBIOS].data != NULL;
 	int bios = config->bios;
 	if (bios < 0 && neoGame.set && (neoGame.set->flags & NEO_SET_JAPAN_BIOS)) {
@@ -457,40 +825,58 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 			}
 		}
 	}
-	if (!neoBiosLoad(&neoBios, config->system, bios, !ownBios, path, config->systemFolder)) {
+	if (!neoBiosLoad(&neoBios, config->system, bios, !ownBios, list ? paths[0] : path, config->systemFolder)) {
 		snprintf(problem, size, "%s", neoBios.problem);
 		neoUnload();
 		return false;
 	}
-	snprintf(problem, size, "%s%s%s", neoGame.problem, *neoGame.problem && *neoBios.problem ? "; " : "", neoBios.problem);
+	// Anything odd about the sets and the BIOS.
+	size_t used = 0;
+	for (int slot = 0; slot < count; slot++) {
+		const char* const odd = slotGame(slot)->problem;
+		if (*odd && used < size) {
+			int const n = list ? snprintf(problem + used, size - used, "%sslot %d: %s", used ? "; " : "", slot + 1, odd)
+			                   : snprintf(problem + used, size - used, "%s", odd);
+			used += n > 0 ? (size_t) n : 0;
+		}
+	}
+	if (*neoBios.problem && used < size) {
+		snprintf(problem + used, size - used, "%s%s", used ? "; " : "", neoBios.problem);
+	}
 	memset(&neoRoms, 0, sizeof(neoRoms));
 	neoRoms.aes = config->system == NEO_SYSTEM_AES;
-	neoRoms.p = region(NEO_R_P, &neoRoms.pSize);
+	pickControls();
 	if (ownBios) {
-		neoRoms.bios = region(NEO_R_SETBIOS, &neoRoms.biosSize);
+		neoRoms.bios = region(&neoGame, NEO_R_SETBIOS, &neoRoms.biosSize);
 	} else {
 		neoRoms.bios = neoBios.rom;
 		neoRoms.biosSize = neoBios.romSize;
 	}
-	neoRoms.m = region(NEO_R_M, &neoRoms.mSize);
 	neoRoms.sm1 = neoRoms.aes ? NULL : neoBios.sm1;
-	neoRoms.s = region(NEO_R_S, &neoRoms.sSize);
 	neoRoms.sfix = neoRoms.aes ? NULL : neoBios.sfix;
 	neoRoms.zoom = neoBios.zoom;
-	neoRoms.v1 = region(NEO_R_V1, &neoRoms.v1Size);
-	neoRoms.v2 = region(NEO_R_V2, &neoRoms.v2Size);
-	if (!neoLspcPrepare(&neoGame.region[NEO_R_C])) {
-		snprintf(problem, size, "out of memory for the sprites");
-		neoUnload();
-		return false;
-	}
-	// What page 0x000000 shows while the BIOS's vectors are picked.
-	memset(vectorPage, 0xff, sizeof(vectorPage));
-	if (neoRoms.p) {
-		memcpy(vectorPage, neoRoms.p, neoRoms.pSize < sizeof(vectorPage) ? neoRoms.pSize : sizeof(vectorPage));
-	}
-	if (neoRoms.bios) {
-		memcpy(vectorPage, neoRoms.bios, 0x80);
+	for (int slot = 0; slot < boardSlots; slot++) {
+		struct NeoGame* const g = slotGame(slot);
+		struct NeoRoms* const r = &slotRoms[slot];
+		r->p = region(g, NEO_R_P, &r->pSize);
+		r->m = region(g, NEO_R_M, &r->mSize);
+		r->s = region(g, NEO_R_S, &r->sSize);
+		r->v1 = region(g, NEO_R_V1, &r->v1Size);
+		r->v2 = region(g, NEO_R_V2, &r->v2Size);
+		if (!neoLspcPrepare(&g->region[NEO_R_C], &r->spriteMask)) {
+			snprintf(problem, size, "out of memory for the sprites");
+			neoUnload();
+			return false;
+		}
+		r->sprites = g->region[NEO_R_C].data;
+		// The chips' own state, for while the slot isn't picked.
+		pickSlot(slot);
+		chipStateSize[slot] = neoCartStateSize();
+		if (chipStateSize[slot] && !(chipState[slot] = calloc(1, chipStateSize[slot]))) {
+			snprintf(problem, size, "out of memory for the cartridges");
+			neoUnload();
+			return false;
+		}
 	}
 	loaded = true;
 	neoPower();
@@ -499,23 +885,25 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 
 void neoUnload(void) {
 	loaded = false;
-	neoGameFree(&neoGame);
+	for (int slot = 0; slot < NEO_SLOTS_MAX; slot++) {
+		neoGameFree(slotGame(slot));
+		free(chipState[slot]);
+		chipState[slot] = NULL;
+		chipStateSize[slot] = 0;
+	}
+	memset(slotRoms, 0, sizeof(slotRoms));
+	boardSlots = 0;
 	neoBiosFree(&neoBios);
 	memset(&neoRoms, 0, sizeof(neoRoms));
 }
 
-// Power: everything from nothing but what outlives it: the battery-backed RAM, the memory card and the
-// calendar (the frontend's files).
+// Power: everything from nothing but what outlives it: the battery-backed RAM, the memory card, the
+// cartridges' RAM and the calendar (the frontend's files).
 void neoPower(void) {
-	static uint8_t backup[sizeof(neo.backup)], card[sizeof(neo.card)];
-	memcpy(backup, neo.backup, sizeof(backup));
-	memcpy(card, neo.card, sizeof(card));
 	uint8_t const inserted = neo.cardInserted;
 	uint8_t time[sizeof(neo.rtc.time)];
 	memcpy(time, neo.rtc.time, sizeof(time));
-	memset(&neo, 0, sizeof(neo));
-	memcpy(neo.backup, backup, sizeof(backup));
-	memcpy(neo.card, card, sizeof(card));
+	memset(&neo, 0, offsetof(struct NeoMachine, backup));
 	neo.cardInserted = inserted;
 	memcpy(neo.rtc.time, time, sizeof(time));
 	memset(neoVideo, 0, sizeof(neoVideo));
@@ -528,14 +916,15 @@ void neoPower(void) {
 	// ends there, so the first is a whole one.
 	neo.line = NEO_VBLANK_LINE;
 	neo.frameEnd = NEO_FRAME;
-	neo.bankBase = neoRoms.pSize > 0x100000 ? 0x100000 : 0;
 	neo.irqPending = NEO_IRQ_COLD;  // at power, not at a reset
-	mapPages();
+	neo.slots = (uint8_t) boardSlots;
 	neoRtcPower();
 	neoLspcPower();
+	pickSlot(0);
 	neoYmSoundStart();
 	neoYmPower();
 	neoZ80Power();
+	resetSlots(true);
 	// The 68000 comes out of reset 44 master clocks in, so that it's where MAME's is: its reset takes
 	// the manual's 40 clocks here, 62 in MAME's. Where it is against the LSPC at power is anyone's
 	// guess on a board, so this costs nothing and keeps the two comparable.
@@ -561,25 +950,46 @@ void neoRunFrame(void) {
 	neo.frameEnd += NEO_FRAME;
 }
 
-// States: the machine, then the processors and the sound chip's insides.
+// States: the machine up to the board's slots' RAM, the processors and the sound chip's insides, then
+// each slot's chips' own state.
 
-static const char stateTag[8] = "arqNEO1";
+static const char stateTag[8] = "arqNEO2";
+
+static size_t machineSize(void) {
+	return offsetof(struct NeoMachine, cartRam) + (size_t) boardSlots * sizeof(neo.cartRam[0]);
+}
+
+static size_t chipStates(void) {
+	size_t size = 0;
+	for (int slot = 0; slot < boardSlots; slot++) {
+		size += chipStateSize[slot];
+	}
+	return size;
+}
 
 size_t neoStateSize(void) {
-	return sizeof(stateTag) + sizeof(neo) + neo68kStateSize() + neoZ80StateSize() + neoYmStateSize();
+	return sizeof(stateTag) + machineSize() + neo68kStateSize() + neoZ80StateSize() + neoYmStateSize() + chipStates();
 }
 
 void neoStateSave(void* data) {
 	uint8_t* p = data;
 	memcpy(p, stateTag, sizeof(stateTag));
 	p += sizeof(stateTag);
-	memcpy(p, &neo, sizeof(neo));
-	p += sizeof(neo);
+	memcpy(p, &neo, machineSize());
+	p += machineSize();
 	neo68kStateSave(p);
 	p += neo68kStateSize();
 	neoZ80StateSave(p);
 	p += neoZ80StateSize();
 	neoYmStateSave(p);
+	p += neoYmStateSize();
+	if (chipStateSize[neo.slot]) {
+		neoCartStateSave(chipState[neo.slot]);  // the picked slot's, where the others' wait
+	}
+	for (int slot = 0; slot < boardSlots; slot++) {
+		memcpy(p, chipState[slot], chipStateSize[slot]);
+		p += chipStateSize[slot];
+	}
 }
 
 bool neoStateLoad(const void* data, size_t size) {
@@ -588,14 +998,29 @@ bool neoStateLoad(const void* data, size_t size) {
 		return false;
 	}
 	p += sizeof(stateTag);
-	memcpy(&neo, p, sizeof(neo));
-	p += sizeof(neo);
+	uint8_t slot, slots;
+	memcpy(&slot, p + offsetof(struct NeoMachine, slot), 1);
+	memcpy(&slots, p + offsetof(struct NeoMachine, slots), 1);
+	if (slots != boardSlots || slot >= slots) {
+		return false;  // another board's
+	}
+	memcpy(&neo, p, machineSize());
+	p += machineSize();
+	pickSlot(neo.slot);
 	neo68kStateLoad(p);
 	p += neo68kStateSize();
 	neoZ80StateLoad(p);
 	p += neoZ80StateSize();
 	neoYmStateLoad(p);
-	mapPages();
+	p += neoYmStateSize();
+	for (int s = 0; s < boardSlots; s++) {
+		memcpy(chipState[s], p, chipStateSize[s]);
+		p += chipStateSize[s];
+	}
+	if (chipStateSize[neo.slot]) {
+		neoCartStateLoad(chipState[neo.slot]);
+	}
+	mapSlot();
 	neoPaletteRefresh();
 	neoIrqUpdate();
 	return true;

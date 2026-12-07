@@ -9,6 +9,7 @@
 #define ARQ_NEO_DECRYPT_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // NEO-CMC42 (cmc50 false) or NEO-CMC50: the sprites' data and address scrambling, with the board's key.
@@ -34,5 +35,14 @@ bool neoPvcProgram(uint8_t* p, uint32_t size, unsigned kind);
 // The overlay board's program: its first 1 MB's words shuffled with the second's, and the rest moved
 // down over the second; needs 6 MB.
 bool neoOverlayProgram(uint8_t* p, uint32_t size);
+
+// A bootleg board's ROMs (board 1-27, MAME's order: src/carts.h's NEO_CART_BOOT_01 on), in src/bootleg.c.
+// False with the reason in problem.
+struct NeoGame;
+bool neoBootlegPrepare(struct NeoGame* g, unsigned board, char* problem, size_t size);
+
+// What a bootleg board's chips answer in place of its program, put into the program once the set is
+// prepared: MAME reads them through handlers, so the regions MAME's left (tests/regions.c) have none of it.
+void neoBootlegFold(struct NeoGame* g);
 
 #endif

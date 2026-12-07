@@ -6,17 +6,44 @@
 """Compares a log of MAME's (tools/mamelog.lua) with neorun's of the same run, entry by entry:
 
     tools/mamecmp.py mame.log neorun.log [offset]
+    tools/mamecmp.py -sequence mame.log neorun.log [skip...]
 
 Each line is "time what value". It prints where the time between the two moves by more than 1 master
 clock (MAME rounds to the nearest), and the first entry that differs, with two either side; the longer
 log's tail is left out (the two runs end apart). offset is
 what neorun's times are expected to be later by: 0 for the 68000's writes, 18 for the Z80's memory
-writes and 24 for its I/O (neorun logs a bus cycle's end, MAME its start). Exits 1 on a difference."""
+writes and 24 for its I/O (neorun logs a bus cycle's end, MAME its start). Exits 1 on a difference.
+
+With -sequence the times are left out: what was written where, in order, past the point where MAME's
+coarse step between its processors puts the two out of time; the addresses after it (hex, such as
+300001 for the watchdog's kicks, which a wait loop makes as many of as it waits) are passed over."""
 
 import sys
 
 
+def sequence(args):
+    skip = set(args[2:])
+    def entries(path):
+        out = []
+        for line in open(path):
+            f = line.split()
+            if len(f) == 3 and f[1] not in skip:
+                out.append((f[0], f[1], f[2]))
+        return out
+    mame, ours = entries(args[0]), entries(args[1])
+    n = min(len(mame), len(ours))
+    for k in range(n):
+        if mame[k][1:] != ours[k][1:]:
+            show = lambda e: ["%s %s %s" % x for x in e[max(0, k - 2):k + 3]]
+            print("entry %d differs: MAME %s, neorun %s" % (k, show(mame), show(ours)))
+            return 1
+    print("%d entries the same in order (of %d and %d)" % (n, len(mame), len(ours)))
+    return 0
+
+
 def main():
+    if sys.argv[1] == "-sequence":
+        return sequence(sys.argv[2:])
     mame = open(sys.argv[1]).read().split("\n")
     ours = open(sys.argv[2]).read().split("\n")
     offset = int(sys.argv[3]) if len(sys.argv) > 3 else 0

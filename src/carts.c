@@ -82,6 +82,53 @@ static const struct Board boards[NEO_CARTS] = {
 	[NEO_CART_BOOT_25] = BOOT, [NEO_CART_BOOT_26] = BOOT, [NEO_CART_BOOT_27] = BOOT,
 };
 
+struct NeoCartChips neoCartChips(int cart) {
+	struct NeoCartChips c = {NEO_IO_BANK, 0, NEO_FIX_BANKS_NONE, false};
+	if (cart < 0 || cart >= NEO_CARTS) {
+		return c;
+	}
+	const struct Board* b = &boards[cart];
+	if (b->program == PROGRAM_SMA) {
+		c.io = NEO_IO_SMA;
+		c.kind = b->programKind;
+	} else if (b->program == PROGRAM_PVC) {
+		c.io = NEO_IO_PVC;
+		c.kind = b->programKind;
+	}
+	switch (cart) {
+	case NEO_CART_ROM_RAM: c.io = NEO_IO_RAM_PANEL, c.battery = true; break;
+	case NEO_CART_CMC50_008: c.io = NEO_IO_RAM, c.battery = true; break;
+	case NEO_CART_CT0: c.io = NEO_IO_CT0; break;
+	case NEO_CART_OVERLAY_242: c.io = NEO_IO_OVERLAY; break;
+	case NEO_CART_CHALLENGE_250: c.io = NEO_IO_CHALLENGE; break;
+	case NEO_CART_BOOT_01: case NEO_CART_BOOT_02: c.io = NEO_IO_BOOT01; break;
+	case NEO_CART_BOOT_05: case NEO_CART_BOOT_08: c.io = NEO_IO_PVC; break;
+	case NEO_CART_BOOT_12: case NEO_CART_BOOT_14: c.io = NEO_IO_BOOT12; break;
+	case NEO_CART_BOOT_13: c.io = NEO_IO_BOOT13; break;
+	case NEO_CART_BOOT_23: c.io = NEO_IO_BOOT23; break;
+	case NEO_CART_BOOT_26: c.io = NEO_IO_BOOT26; break;
+	default: break;
+	}
+	// The fix layer's banks: by rows of tiles (MAME's first kind), or by cells (its second).
+	switch (cart) {
+	case NEO_CART_CMC42_070: case NEO_CART_CMC42_256: case NEO_CART_CMC42_252: case NEO_CART_CMC42_254:
+	case NEO_CART_CMC42_255: case NEO_CART_CMC42_259: case NEO_CART_CMC42_260: case NEO_CART_CMC42_261:
+	case NEO_CART_CMC42_152: case NEO_CART_CMC50_262: case NEO_CART_CMC50_008:
+	case NEO_CART_SMA_251: case NEO_CART_SMA_253: case NEO_CART_SMA_253_AES: case NEO_CART_SMA_256:
+	case NEO_CART_SMA_256_ALT: case NEO_CART_PCM2_263: case NEO_CART_PCM2_264: case NEO_CART_PCM2_267:
+	case NEO_CART_K2K2_270: case NEO_CART_K2K2_272: case NEO_CART_PVC_268: case NEO_CART_BOOT_23:
+		c.fixBanks = NEO_FIX_BANKS_ROWS;
+		break;
+	case NEO_CART_CMC50_257: case NEO_CART_SMA_257: case NEO_CART_K2K2_266: case NEO_CART_PVC_269:
+	case NEO_CART_PVC_271: case NEO_CART_PVC_271_AES: case NEO_CART_BOOT_04:
+		c.fixBanks = NEO_FIX_BANKS_CELLS;
+		break;
+	default:
+		break;
+	}
+	return c;
+}
+
 const char* neoCartName(int cart, char* text, size_t size) {
 	if (cart < 0 || cart >= NEO_CARTS) {
 		snprintf(text, size, "an unknown board");
@@ -112,9 +159,12 @@ bool neoCartPrepare(struct NeoGame* g, char* problem, size_t n) {
 	}
 	const struct Board* b = &boards[g->cart];
 	if (b->bootleg) {
-		char name[64];
-		snprintf(problem, n, "the set is on %s, which arqNEO doesn't handle yet", neoCartName(g->cart, name, sizeof(name)));
-		return false;
+		bool const ok = neoBootlegPrepare(g, (unsigned) (g->cart - NEO_CART_BOOT_01 + 1), problem, n);
+		if (!ok && !*problem) {
+			char name[64];
+			snprintf(problem, n, "%s's ROMs couldn't be decrypted (out of memory)", neoCartName(g->cart, name, sizeof(name)));
+		}
+		return ok;
 	}
 	struct NeoRegionData* p = &g->region[NEO_R_P];
 	bool ok = true;

@@ -46,6 +46,20 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_neo_free_play", "Free Play", NULL,
 		"The MVS's DIP switch 7: games start without coins.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_neo_dip_setting", "Setting Mode Switch", NULL,
+		"The MVS's DIP switch 1: the BIOS opens its settings at power on.",
+		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_neo_dip_cabinet", "Cabinet Switch", NULL,
+		"The MVS's DIP switch 2: a cabinet with two screens, or four players on the four-player board. "
+		"Automatic sets it for the four-player game.",
+		NULL, "system", { { "auto", "Automatic" }, { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "auto" },
+	{ "arq_neo_dip_mahjong", "Mahjong Panel Switch", NULL,
+		"The MVS's DIP switch 3: tells the BIOS the cabinet has a mahjong panel. Automatic sets it for the "
+		"mahjong games.",
+		NULL, "system", { { "auto", "Automatic" }, { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "auto" },
+	{ "arq_neo_dip_freeze", "Freeze Switch", NULL,
+		"The MVS's DIP switch 8: holds the game still while on.",
+		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_neo_memory_card", "Memory Card", NULL,
 		"A memory card in the slot, kept in the game's save file. Home games save to it; on the MVS it carries "
 		"a player's progress.",
@@ -54,7 +68,7 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 };
 
 static struct retro_core_option_v2_category categories[] = {
-	{ "system", "System", "The MVS or the AES, its BIOS, and free play." },
+	{ "system", "System", "The MVS or the AES, its BIOS, and its DIP switches." },
 	{ "media", "Media and Saves", "The memory card." },
 	{ NULL, NULL, NULL },
 };
@@ -89,7 +103,7 @@ static bool showOptions(void) {
 	bool const aes = loaded ? system_ == NEO_SYSTEM_AES : optionIs(environ_cb, "arq_neo_system", "aes");
 	for (const struct retro_core_option_v2_definition* d = optionDefinitions; d->key; d++) {
 		bool show = true;
-		if (!strcmp(d->key, "arq_neo_bios_mvs") || !strcmp(d->key, "arq_neo_free_play")) {
+		if (!strcmp(d->key, "arq_neo_bios_mvs") || !strcmp(d->key, "arq_neo_free_play") || !strncmp(d->key, "arq_neo_dip_", 12)) {
 			show = !aes;
 		} else if (!strcmp(d->key, "arq_neo_bios_aes")) {
 			show = aes;
@@ -119,7 +133,7 @@ void retro_set_environment(retro_environment_t cb) {
 		{ "Joystick", RETRO_DEVICE_JOYPAD },
 	};
 	static const struct retro_controller_info info[] = {
-		{ pads, 1 }, { pads, 1 }, { NULL, 0 },
+		{ pads, 1 }, { pads, 1 }, { pads, 1 }, { pads, 1 }, { NULL, 0 },
 	};
 	cb(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, (void*) info);
 	optionsGive(cb, &options);
@@ -162,7 +176,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
 	info->library_name = "arqNEO";
 	info->library_version = ARQ_NEO_VERSION;
-	info->valid_extensions = "zip|neo";
+	info->valid_extensions = "zip|neo|mvs";
 	info->need_fullpath = true;
 	info->block_extract = true;
 }
@@ -198,28 +212,108 @@ void retro_reset(void) {
 	}
 }
 
-static void setDescriptors(void) {
-	static const struct retro_input_descriptor descriptors[] = {
 #define PLAYER(p) \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "A" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "B" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "C" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "D" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" }, \
-		{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin (MVS) or Select (AES)" },
-		PLAYER(0)
-		PLAYER(1)
-#undef PLAYER
-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Service Coin (MVS)" },
-		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Test Button (MVS)" },
-		{ 0, 0, 0, 0, NULL },
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "A" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "B" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "C" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "D" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin (MVS) or Select (AES)" },
+#define CABINET \
+	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Service Coin (MVS)" }, \
+	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Test Button (MVS)" },
+
+// The buttons each kind of cabinet uses. The mahjong panel's keys are the keyboard's, as MAME has them:
+// A-N, Left Alt Pon, Space Chi, Left Ctrl Kan, Z Ron, Left Shift Reach, 1 Start.
+static void setDescriptors(void) {
+	static const struct retro_input_descriptor joysticks[] = {
+		PLAYER(0) PLAYER(1) CABINET { 0, 0, 0, 0, NULL },
 	};
-	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) descriptors);
+	static const struct retro_input_descriptor four[] = {
+		PLAYER(0) PLAYER(1) PLAYER(2) PLAYER(3) CABINET { 0, 0, 0, 0, NULL },
+	};
+	static const struct retro_input_descriptor mahjong[] = {
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin (MVS) or Select (AES)" },
+		PLAYER(1) CABINET { 0, 0, 0, 0, NULL },
+	};
+	static const struct retro_input_descriptor dial[] = {
+		PLAYER(0) PLAYER(1)
+		{ 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Dial (or the mouse)" },
+		{ 1, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Dial" },
+		CABINET { 0, 0, 0, 0, NULL },
+	};
+	static const struct retro_input_descriptor trackball[] = {
+		{ 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_X, "Trackball X (or the mouse)" },
+		{ 0, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, RETRO_DEVICE_ID_ANALOG_Y, "Trackball Y (or the mouse)" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Button 1" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Button 2" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin" },
+		{ 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Button 1" },
+		{ 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Button 2" },
+		{ 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin" },
+		CABINET { 0, 0, 0, 0, NULL },
+	};
+	static const struct retro_input_descriptor panel[] = {
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "Payout Table / Big" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "Bet / Small" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "Stop / Double Up" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "Start / Collect" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin 1" },
+		{ 1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin 2" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Operator Menu" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Clear Credit" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3, "Hopper Out" },
+		CABINET { 0, 0, 0, 0, NULL },
+	};
+	// A multi-slot board's next and previous game buttons, on player 1's R and L.
+	static const struct retro_input_descriptor slots[] = {
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Next Game" },
+		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Previous Game" },
+	};
+	const struct retro_input_descriptor* list = joysticks;
+	switch (neoControls()) {
+	case NEO_CONTROLS_FOUR_PLAYERS:
+		list = four;
+		break;
+	case NEO_CONTROLS_MAHJONG:
+		list = mahjong;
+		break;
+	case NEO_CONTROLS_DIAL:
+		list = dial;
+		break;
+	case NEO_CONTROLS_TRACKBALL:
+		list = trackball;
+		break;
+	case NEO_CONTROLS_PANEL:
+		list = panel;
+		break;
+	}
+	static struct retro_input_descriptor withSlots[64];
+	if (neoSlots() > 1 && neoControls() != NEO_CONTROLS_PANEL) {
+		size_t n = 0;
+		while (list[n].description && n + 3 < sizeof(withSlots) / sizeof(withSlots[0])) {
+			withSlots[n] = list[n];
+			n++;
+		}
+		withSlots[n++] = slots[0];
+		withSlots[n++] = slots[1];
+		withSlots[n] = (struct retro_input_descriptor) {0, 0, 0, 0, NULL};
+		list = withSlots;
+	}
+	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) list);
 }
+#undef PLAYER
+#undef CABINET
 
 bool retro_load_game(const struct retro_game_info* game) {
 	if (!game || !game->path) {
@@ -231,7 +325,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	const char* systemFolder = NULL;
 	environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &systemFolder);
-	int const system = optionIs(environ_cb, "arq_neo_system", "aes") ? NEO_SYSTEM_AES : NEO_SYSTEM_MVS;
+	// A multi-slot board's list is an MVS's whatever the option says.
+	int const system = !neoIsSlotList(game->path) && optionIs(environ_cb, "arq_neo_system", "aes") ? NEO_SYSTEM_AES : NEO_SYSTEM_MVS;
 	struct NeoConfig const config = {system, chosenBios(system), systemFolder};
 	setClock();
 	char problem[1024];
@@ -272,10 +367,45 @@ unsigned retro_get_region(void) {
 	return RETRO_REGION_NTSC;
 }
 
+// The dials' and the trackball's counts, kept from frame to frame.
+static uint8_t dialCount[2], trackballCount[2];
+
+// An analog stick's push as a count a frame, up to most either way.
+static int stickCount(unsigned port, unsigned axis, int most) {
+	int const v = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, axis);
+	if (v > -4096 && v < 4096) {
+		return 0;  // the dead zone
+	}
+	return v * most / 32768;
+}
+
+static void readMahjong(void) {
+	static const struct {
+		unsigned key;
+		uint32_t bit;
+	} keys[] = {
+		{RETROK_a, NEO_MJ_A}, {RETROK_b, NEO_MJ_B}, {RETROK_c, NEO_MJ_C}, {RETROK_d, NEO_MJ_D},
+		{RETROK_e, NEO_MJ_E}, {RETROK_f, NEO_MJ_F}, {RETROK_g, NEO_MJ_G}, {RETROK_h, NEO_MJ_H},
+		{RETROK_i, NEO_MJ_I}, {RETROK_j, NEO_MJ_J}, {RETROK_k, NEO_MJ_K}, {RETROK_l, NEO_MJ_L},
+		{RETROK_m, NEO_MJ_M}, {RETROK_n, NEO_MJ_N}, {RETROK_LALT, NEO_MJ_PON}, {RETROK_SPACE, NEO_MJ_CHI},
+		{RETROK_LCTRL, NEO_MJ_KAN}, {RETROK_z, NEO_MJ_RON}, {RETROK_LSHIFT, NEO_MJ_REACH},
+	};
+	for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
+		if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, keys[i].key)) {
+			neoInput.mahjong |= keys[i].bit;
+		}
+	}
+	if (input_state_cb(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_1)) {
+		neoInput.start |= 1;
+	}
+}
+
 static void readInput(void) {
 	memset(&neoInput, 0, sizeof(neoInput));
 	bool const aes = system_ == NEO_SYSTEM_AES;
-	for (unsigned p = 0; p < 2; p++) {
+	int const controls = neoControls();
+	unsigned const players = controls == NEO_CONTROLS_FOUR_PLAYERS ? 4 : 2;
+	for (unsigned p = 0; p < players; p++) {
 		static const struct {
 			unsigned id;
 			uint8_t bit;
@@ -301,11 +431,61 @@ static void readInput(void) {
 			}
 		}
 	}
+	switch (controls) {
+	case NEO_CONTROLS_MAHJONG:
+		readMahjong();
+		break;
+	case NEO_CONTROLS_DIAL:
+		dialCount[0] = (uint8_t) (dialCount[0] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X));
+		for (unsigned p = 0; p < 2; p++) {
+			dialCount[p] = (uint8_t) (dialCount[p] + stickCount(p, RETRO_DEVICE_ID_ANALOG_X, 6));
+			neoInput.dial[p] = dialCount[p];
+		}
+		break;
+	case NEO_CONTROLS_TRACKBALL:
+		trackballCount[0] = (uint8_t) (trackballCount[0] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) +
+			stickCount(0, RETRO_DEVICE_ID_ANALOG_X, 8));
+		trackballCount[1] = (uint8_t) (trackballCount[1] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y) +
+			stickCount(0, RETRO_DEVICE_ID_ANALOG_Y, 8));
+		neoInput.trackball[0] = trackballCount[0];
+		neoInput.trackball[1] = trackballCount[1];
+		break;
+	case NEO_CONTROLS_PANEL:
+		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L)) {
+			neoInput.panel |= NEO_PANEL_MENU;
+		}
+		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R)) {
+			neoInput.panel |= NEO_PANEL_CLEAR;
+		}
+		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R3)) {
+			neoInput.panel |= NEO_PANEL_HOPPER;
+		}
+		break;
+	}
+	if (neoSlots() > 1 && controls != NEO_CONTROLS_PANEL) {
+		// The multi-slot board's next and previous game buttons (selects 1 and 2 there).
+		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R)) {
+			neoInput.select |= 1;
+		}
+		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L)) {
+			neoInput.select |= 2;
+		}
+	}
 	if (!aes) {
 		neoInput.service = (uint8_t) !!input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2);
 		neoInput.test = (uint8_t) !!input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2);
-		if (optionIs(environ_cb, "arq_neo_free_play", "enabled")) {
-			neoInput.dip |= 1 << 6;  // switch 7
+		static const struct {
+			const char* key;
+			uint8_t bit;
+		} switches[] = {
+			{"arq_neo_dip_setting", 1 << 0}, {"arq_neo_dip_cabinet", 1 << 1}, {"arq_neo_dip_mahjong", 1 << 2},
+			{"arq_neo_free_play", 1 << 6}, {"arq_neo_dip_freeze", 1 << 7},
+		};
+		for (size_t i = 0; i < sizeof(switches) / sizeof(switches[0]); i++) {
+			if (optionIs(environ_cb, switches[i].key, "enabled") ||
+				(optionIs(environ_cb, switches[i].key, "auto") && (neoCabinetSwitches() & switches[i].bit))) {
+				neoInput.dip |= switches[i].bit;
+			}
 		}
 	}
 }
@@ -356,7 +536,7 @@ void* retro_get_memory_data(unsigned id) {
 
 size_t retro_get_memory_size(unsigned id) {
 	if (id == RETRO_MEMORY_SAVE_RAM && loaded) {
-		return NEO_SAVE_SIZE;
+		return neoSaveSize();
 	}
 	return 0;
 }

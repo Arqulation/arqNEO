@@ -6,6 +6,12 @@
 -- compare: run by tools/mamecmp.sh with the files named in IOLOG, YMLOG and Z80LOG (each optional).
 -- Times are master clocks (24 MHz) since power, where MAME puts the access: its bus cycle's start.
 
+-- MAME runs the script again after a reset (the watchdog's): the first run's taps go on logging.
+if arqneo_logging then
+	return
+end
+arqneo_logging = true
+
 local function now()
 	local t = manager.machine.time
 	return t.seconds * 24000000 + math.floor(t.attoseconds / 41666666667 + 0.5)

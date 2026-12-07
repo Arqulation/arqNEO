@@ -14,10 +14,10 @@ corrected if that's not what was meant.
 - **MAME 0.289's table, MAME 0.285's regions.** The table comes from 0.289's source; the regions it's
   checked against come from the MAME installed here, 0.285. A set whose ROMs changed between the two
   would show as a difference that isn't arqNEO's.
-- **Bootleg boards.** 27 kinds of board (MAME's `boot_*` cartridges) aren't loaded yet. One of them is a
-  licensed cartridge whose MAME type patches its program at load to get round an emulation gap (a text
-  overlay cleared, the joystick enabled), not a bootleg's scramble. Whether arqNEO patches it the same
-  way or emulates what the patch hides is to be decided when the board runs.
+- **Bootleg boards.** The 27 kinds of board (MAME's `boot_*` cartridges) load as MAME loads them,
+  including the words their boards' chips put over the program. One of them is a licensed cartridge
+  whose MAME type also patches its program to get round an emulation gap (a text overlay cleared, the
+  joystick enabled); arqNEO patches it the same way for now, so what the patches hide isn't emulated.
 - **A set's own BIOS.** Two sets bring BIOSes of their own. MAME loads the first of a set's choices;
   arqNEO loads the first it finds in the zip, so a zip missing that one still plays with another.
 - **.neo files.** The reader follows Geolith's (the header's layout, the P ROM's byte order) and hasn't
@@ -53,6 +53,48 @@ arqNEO can't know from the hardware are set as MAME has them:
   E clock (10 to 19 clocks); its edges are put where MAME's are.
 - **IX and IY at power**: 0xffff (the Z80 doesn't define them; sound drivers push them before setting
   them).
+
+After that point the two part for good, and what differs later follows from it: a random pick made a
+little later (a team, a dealt hand, a demo's characters), an animation a frame out. Every set's work RAM
+is the same as MAME's up to there; nudging arqNEO's own timing doesn't move it. arqNEO's 68000 sees the
+reply when the Z80 writes it, as the board's latch gives it, so the difference is MAME's.
+
+## Cartridges
+
+- **NEO-SMA's bank switch.** On the NEO-SMA boards only the chip's own register picks the bank: a write
+  to 0x2ffff0-0x2fffff, the plain boards' bank switch, does nothing there. MAME keeps the plain switch
+  as well on the boards whose chip's register is elsewhere. Every NEO-SMA set tried matches MAME.
+- **Byte writes to the chips.** The 68000 puts a written byte on both halves of the data bus; the chips'
+  registers take the bus as it is (so a byte write to a bank register sets the bank from that byte),
+  and their RAM takes only the strobed half.
+- **The battery-backed RAM boards' window.** Outside their 8 KB of RAM (and the panel's two ports), the
+  window at 0x200000 reads the program's bank, as MAME has it; Geolith reads 0xff there.
+- **The board with its own panel.** 0x340000, which it doesn't use, reads 0xff (nothing drives the bus's
+  pull-ups) where MAME reads 0, being unmapped there.
+
+## Controls and the cabinet
+
+- **The MVS's selects.** A one-slot board's selects come from its two 15-pin ports, where a joystick
+  cabinet plugs nothing, so they read released; the mahjong panel puts its own there. On a multi-slot
+  board they're the next and previous game buttons.
+- **The cabinet's DIP switches.** A mahjong cabinet starts with switch 3 on and the four-player board's
+  with switch 2 on, as MAME sets them; the options can turn either off ("auto" is the cabinet's).
+- **The analog controls.** The dial counts up as it turns right; the trackball reads its counts
+  inverted (0xff at rest), as MAME's ports read.
+
+## Multi-slot boards
+
+- **The slot count the BIOS reads.** The BIOS counts 2 slots unless 0x300081's bit 6 is set, then 4,
+  or 6 with 0x320001's bit 5 set too. arqNEO sets them by the board's slots (a 2-slot board leaves both
+  clear). MAME's 2- and 4-slot boards both set bit 6, so on its 2-slot board the BIOS looks for 4.
+- **A switch doesn't reset the sound.** MAME resets the Z80, the YM2610 and the cartridge's banks when
+  the slot changes (its source calls it a workaround); arqNEO leaves them, since the BIOS has the sound
+  driver wait in its RAM before the switch (command 1) and start the new cartridge's afterwards
+  (command 3), and each cartridge keeps its own bank registers. With MAME's resets added, a scratch
+  build of arqNEO matches MAME's 68000 writes through the BIOS's scan of the slots and each game's
+  start-up.
+- **A slot the board hasn't** is ignored, as MAME ignores it. The LED and EL displays (credits, the slot)
+  aren't shown.
 
 ## The board
 

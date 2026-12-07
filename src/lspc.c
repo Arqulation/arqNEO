@@ -26,8 +26,6 @@ static uint8_t dac[32][4];  // a 5-bit level: normal, dark, shadow, dark and sha
 
 // The C ROMs as the renderer reads them: 4 bits a pixel, two to a byte (low nibble first), each tile's
 // 16 rows of 16 pixels in order. romaddr = code << 8 | row << 4 | x, masked.
-static uint8_t* spriteData;
-static uint32_t spriteMask;
 
 // The resistor DAC on each colour: five bits through 3900, 2200, 1000, 470 and 220 ohms; the dark bit
 // adds an 8200 ohm pulldown, the shadow a 150 ohm one. Full scale is 255 with all five on and no pulldown.
@@ -94,10 +92,9 @@ void neoLspcPower(void) {
 // pixels 8-15 are in bytes 0-3 of the row's group (y << 2), pixels 0-7 in bytes 0x40-0x43, bit x of each
 // byte one of the pixel's planes (bytes 3, 1, 2, 0: planes 3 to 0). The region is padded to a power of
 // two so that a pixel's address can be masked.
-bool neoLspcPrepare(struct NeoRegionData* c) {
+bool neoLspcPrepare(struct NeoRegionData* c, uint32_t* mask) {
+	*mask = 0;
 	if (!c->data || !c->size) {
-		spriteData = NULL;
-		spriteMask = 0;
 		return true;
 	}
 	uint32_t size = 1;
@@ -133,8 +130,7 @@ bool neoLspcPrepare(struct NeoRegionData* c) {
 			}
 		}
 	}
-	spriteData = c->data;
-	spriteMask = size * 2 - 1;  // in pixels
+	*mask = size * 2 - 1;  // in pixels
 	return true;
 }
 
@@ -301,14 +297,16 @@ static const uint16_t shrinkX[16] = {
 // 320 on are off its right side.
 static uint16_t lineBuffer[0x200];
 
-static inline unsigned spritePixel(uint32_t address) {
-	address &= spriteMask;
-	return (spriteData[address >> 1] >> ((address & 1) << 2)) & 15;
+static inline unsigned spritePixel(const uint8_t* sprites, uint32_t mask, uint32_t address) {
+	address &= mask;
+	return (sprites[address >> 1] >> ((address & 1) << 2)) & 15;
 }
 
 static void drawSprites(unsigned line) {
 	const uint16_t* const vram = neo.lspc.vram;
 	const uint16_t* const list = &vram[(line & 1) ? 0x8680 : 0x8600];
+	const uint8_t* const sprites = neoRoms.sprites;
+	uint32_t const mask = neoRoms.spriteMask;
 	// The chip goes through all 96 entries; the ones left 0 draw sprite 0 again, which puts the same
 	// pixels in the same place unless sprite 0 is chained. So past the last entry that isn't 0 one more
 	// does the same, unless it's chained.
@@ -376,7 +374,7 @@ static void drawSprites(unsigned line) {
 		if (attr & 2) {
 			row ^= 15;  // flipped vertically
 		}
-		if (!spriteData) {
+		if (!sprites) {
 			continue;
 		}
 		uint32_t address = code << 8 | row << 4;
@@ -391,7 +389,7 @@ static void drawSprites(unsigned line) {
 		for (int k = 0; k < 16 && shrink; k++) {
 			if (shrink & 0x8000) {
 				// Pixels past 0x1ff wrap to the line's start, as a sprite comes in from the left.
-				unsigned const colour = spritePixel(address);
+				unsigned const colour = spritePixel(sprites, mask, address);
 				if (colour) {
 					lineBuffer[px & 0x1ff] = palette | (uint16_t) colour;
 				}

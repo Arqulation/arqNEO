@@ -12,6 +12,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 enum NeoCart {
 	NEO_CART_ROM,            // plain ROMs, with the bank switch every board over 1 MB of program has
@@ -42,11 +43,43 @@ enum NeoCart {
 	NEO_CARTS
 };
 
+// What a board does while the game runs, besides its ROMs (src/cartio.c).
+enum NeoCartIo {
+	NEO_IO_BANK,       // the bank switch at 0x2ffff0, on the boards with more than 1 MB of program
+	NEO_IO_RAM,        // 8 KB of battery-backed RAM at 0x200000
+	NEO_IO_RAM_PANEL,  // the same, and a control panel of the board's own
+	NEO_IO_CT0,        // PRO-CT0's challenge and response
+	NEO_IO_OVERLAY,    // the overlay on the program's words at 0x100
+	NEO_IO_CHALLENGE,  // the challenge board's bit reader
+	NEO_IO_SMA,        // NEO-SMA: its banks, its ID and its random numbers
+	NEO_IO_PVC,        // NEO-PVC: its RAM, its colour packer and its banks
+	// Bootleg boards' (MAME's)
+	NEO_IO_BOOT01,     // boards 1 and 2: banks picked through a table
+	NEO_IO_BOOT12,     // boards 12 and 14: 8 KB of RAM at 0x2fe000, banks as NEO-PVC's, a byte of the bank's
+	                   // word read back at 0x58196
+	NEO_IO_BOOT13,     // board 13: the same, its bank's low byte elsewhere, nothing at 0x58196
+	NEO_IO_BOOT23,     // board 23: 0xa0 read at 0x2ffff0-0x2fffff, banks by a write to 0x2ffff4
+	NEO_IO_BOOT26,     // board 26: 8 KB of RAM at 0x2fe000, 128 KB more at 0x0e0000 written through 0x200000
+	                   // (or the fix layer's tiles instead), and the program at 0x010000 moved by a bank of its own
+};
+
+// The fix layer's tile banks on the boards with more than 128 KB of fix tiles (MAME's two kinds).
+enum { NEO_FIX_BANKS_NONE, NEO_FIX_BANKS_ROWS, NEO_FIX_BANKS_CELLS };
+
+struct NeoCartChips {
+	uint8_t io;        // enum NeoCartIo
+	uint8_t kind;      // which board of the kind (NEO-SMA's six)
+	uint8_t fixBanks;  // NEO_FIX_BANKS_*: how the fix layer's banks are picked, past 128 KB of tiles
+	bool battery;      // its RAM is battery-backed: part of the save file
+};
+
 struct NeoGame;
 
 // What the board's chips did to the ROMs, undone in place (regions resized where the board's layout
 // differs from the files'). False with the reason in problem when it can't be (a board not done yet).
 bool neoCartPrepare(struct NeoGame* g, char* problem, size_t size);
+// What the board does while the game runs.
+struct NeoCartChips neoCartChips(int cart);
 // A board's name for messages: "NEO-SMA (cartridge 251)", "a bootleg board (BOOT_04)".
 const char* neoCartName(int cart, char* text, size_t size);
 

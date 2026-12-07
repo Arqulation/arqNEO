@@ -20,7 +20,7 @@ add_subdirectory(arqulators)
 # (src/bios.c), and the board (src/neo.c with the 68000 and Z80 of Arqulators, the LSPC, the YM2610,
 # the calendar and the memory card). miniz reads the zips (Arqulators builds it with libchdr).
 add_library(arq_neo STATIC src/neo.c src/cpu68k.c src/cpuz80.c src/lspc.c src/ym2610.c src/ymsound.c src/rtc.c
-	src/card.c src/sets.c src/zip.c src/bios.c src/neofile.c src/carts.c src/decrypt.c)
+	src/card.c src/cartio.c src/sets.c src/zip.c src/bios.c src/neofile.c src/carts.c src/decrypt.c src/bootleg.c)
 target_include_directories(arq_neo PUBLIC src arqulators/deps/libchdr/deps/miniz-3.1.1 PRIVATE arqulators/common)
 target_link_libraries(arq_neo PUBLIC miniz m PRIVATE arqulators-m68k arqulators-z80 arqulators-opn)
 target_compile_options(arq_neo PRIVATE -O2 -Wall -Wextra -Wno-unused-function)

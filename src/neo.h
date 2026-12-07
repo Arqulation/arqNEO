@@ -36,16 +36,33 @@ enum {
 	NEO_A = 1 << 4, NEO_B = 1 << 5, NEO_C = 1 << 6, NEO_D = 1 << 7,
 };
 struct NeoInput {
-	uint8_t joypad[2];  // NEO_UP... a player, set while held
-	uint8_t start, select;  // bit 0 player 1, bit 1 player 2
+	uint8_t joypad[4];  // NEO_UP... a player, set while held (players 3 and 4: the four-player board's)
+	uint8_t start, select;  // bit n player n + 1 (on a multi-slot MVS, select 1 and 2 are its next and
+	                        // previous game buttons)
 	uint8_t coin;       // bits 0-3: the MVS's coin slots 1 to 4
 	uint8_t service, test;  // the MVS's service coin and test button
 	uint8_t dip;        // the MVS's DIP switches, a bit set for a switch on
+	uint8_t panel;      // NEO_PANEL_*: the buttons of a board's own panel
+	uint32_t mahjong;   // NEO_MJ_*: the mahjong panel's keys, set while held
+	uint8_t dial[2];    // each player's dial: a count that goes up as it turns right, wrapping
+	uint8_t trackball[2];  // the trackball's x and y: counts that go up as it rolls right and down
+};
+enum { NEO_PANEL_MENU = 1 << 0, NEO_PANEL_CLEAR = 1 << 1, NEO_PANEL_HOPPER = 1 << 2 };
+// The mahjong panel's keys: three rows of the board's, A-G, H-N and the calls.
+enum {
+	NEO_MJ_A = 1 << 0, NEO_MJ_B = 1 << 1, NEO_MJ_C = 1 << 2, NEO_MJ_D = 1 << 3, NEO_MJ_E = 1 << 4,
+	NEO_MJ_F = 1 << 5, NEO_MJ_G = 1 << 6,
+	NEO_MJ_H = 1 << 8, NEO_MJ_I = 1 << 9, NEO_MJ_J = 1 << 10, NEO_MJ_K = 1 << 11, NEO_MJ_L = 1 << 12,
+	NEO_MJ_M = 1 << 13, NEO_MJ_N = 1 << 14,
+	NEO_MJ_PON = 1 << 16, NEO_MJ_CHI = 1 << 17, NEO_MJ_KAN = 1 << 18, NEO_MJ_RON = 1 << 19,
+	NEO_MJ_REACH = 1 << 20,
 };
 extern struct NeoInput neoInput;
 
 extern struct NeoGame neoGame;
 extern struct NeoBios neoBios;
+
+enum { NEO_SLOTS_MAX = 6 };
 
 struct NeoConfig {
 	int system;                // enum NeoSystem
@@ -55,15 +72,34 @@ struct NeoConfig {
 
 // Loads the cartridge at path (a set's zip, or a .neo file) and the system's BIOS; false with the reason
 // in problem. On success problem holds anything odd about them, or nothing.
+//
+// Or a multi-slot MVS's cartridges: path a list (a text file ending .mvs) of up to NEO_SLOTS_MAX sets'
+// zips or .neo files, one a line, in slot order (a path relative to the list's folder or absolute; blank
+// lines and those starting with # skipped). The board is the smallest with that many slots (2, 4 or 6),
+// the system the MVS (an AES config is refused), and the controls the first set's. A set that brings its
+// own BIOS needs a board to itself.
 bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, size_t size);
+// Whether path is a multi-slot list (by its name), for a frontend to pick the MVS before neoLoad.
+bool neoIsSlotList(const char* path);
+// The loaded board's slots: 1 for a one-slot board (the AES's too), 2, 4 or 6.
+int neoSlots(void);
 void neoUnload(void);
 void neoPower(void);
 void neoRunFrame(void);
+// The controls the loaded game's cabinet has (enum NeoControls): the set's on the MVS; on the AES, whose
+// two ports take joysticks or the mahjong panel, a mahjong set's panel on port 1 and joysticks for the
+// rest.
+int neoControls(void);
+// The DIP switches the game's cabinet is set up with, a bit set for a switch on (bit 0 switch 1): a
+// mahjong cabinet's switch 3, the four-player board's switch 2, as MAME sets them.
+uint8_t neoCabinetSwitches(void);
 
-// What a game keeps: the MVS's battery-backed RAM (64 KB, 16-bit words in the host's byte order) and
-// the memory card (2 KB) after it. A frontend reads and writes it in place.
-enum { NEO_SAVE_SIZE = 0x10000 + 0x800 };
+// What a game keeps: the MVS's battery-backed RAM (64 KB, 16-bit words in the host's byte order), the
+// memory card (2 KB) after it, and on the boards that have it the cartridge's own battery-backed RAM
+// (8 KB, words as the first) after that; on a multi-slot board, 8 KB for each slot in turn up to the
+// last whose cartridge has it. A frontend reads and writes it in place.
 uint8_t* neoSaveData(void);
+size_t neoSaveSize(void);
 // The memory card in its slot, or taken out.
 void neoCardInsert(bool inserted);
 // The MVS's calendar: the time it keeps (the weekday 0 for Sunday). Kept across neoLoad and neoPower.

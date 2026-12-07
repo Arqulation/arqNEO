@@ -57,9 +57,6 @@ enum {
 	NEO_LATCH_PALETTE_BANK = 1 << 7,
 };
 
-// The fix layer's tile banks on the boards with more than 128 KB of fix tiles (MAME's two kinds).
-enum { NEO_FIX_BANKS_NONE, NEO_FIX_BANKS_ROWS, NEO_FIX_BANKS_CELLS };
-
 struct NeoLspc {
 	uint16_t vram[0x8800];      // 32K words of sprite tile maps and the fix map, 2K of sprite attributes
 	uint16_t palette[0x2000];   // two banks of 256 palettes of 16 colours
@@ -87,6 +84,24 @@ struct NeoYmPorts {
 	uint64_t busyUntil;
 };
 
+// What a cartridge's chips hold while the game runs (src/cartio.c).
+struct NeoCartRegs {
+	uint16_t rng;               // NEO-SMA's random number generator
+	uint16_t command, counter;  // the challenge board's
+	uint8_t overlay;            // the overlay board's: 0 the program's words, 1 and 2 its overlays
+	uint32_t ct0;               // PRO-CT0's shift register
+	uint8_t ct0Pins;            // and its LOAD, EVEN and H inputs (bits 0-2) as last driven
+	uint16_t overlay16;         // a bootleg board's word at 0x58196
+	uint32_t special;           // the 10th anniversary board's move of the program past 64 KB
+};
+
+// A cartridge in a slot that isn't picked: its chips, its program's bank and its Z80's (NEO-ZMC's).
+struct NeoParkedCart {
+	struct NeoCartRegs regs;
+	uint32_t bankBase;
+	uint8_t z80Bank[4];
+};
+
 struct NeoMachine {
 	// Clocks
 	uint64_t clock;             // the 68000's time, master clocks since power
@@ -98,8 +113,8 @@ struct NeoMachine {
 	uint64_t lineStart;
 	// The 68000's side of the board
 	uint8_t ram[0x10000];       // work RAM, 16-bit words in the host's byte order
-	uint8_t backup[0x10000];    // the MVS's battery-backed RAM, the same, and right after it
-	uint8_t card[0x800];        // the memory card: the two are the save file (neoSaveData)
+	// The cartridge's chips (src/cartio.c): the picked slot's
+	struct NeoCartRegs cart;
 	uint8_t irqPending;         // NEO_IRQ_*
 	uint8_t latch;              // NEO_LATCH_*
 	uint32_t bankBase;          // where in the P ROM the 0x200000 window starts
@@ -124,6 +139,15 @@ struct NeoMachine {
 		uint32_t tpRate, tpPer, dataRate;
 		uint8_t tp0, data0;
 	} rtc;
+	// The slots (a multi-slot MVS's): the cartridge picked, how many the board has (1, 2, 4 or 6), and
+	// what the others keep on themselves meanwhile
+	uint8_t slot, slots;
+	struct NeoParkedCart parked[NEO_SLOTS_MAX];
+	// Last, what outlives the power: the save file (neoSaveData), and a state up to the board's slots
+	uint8_t backup[0x10000];    // the MVS's battery-backed RAM, host-order words
+	uint8_t card[0x800];        // the memory card
+	uint8_t cartRam[NEO_SLOTS_MAX][0x2000];  // each slot's cartridge's RAM, host-order words (in the save
+	                            // file up to the last slot whose cartridge keeps it with a battery)
 };
 
 extern struct NeoMachine neo;
@@ -144,6 +168,15 @@ struct NeoRoms {
 };
 extern struct NeoRoms neoRoms;
 
+static inline uint16_t neoRomWord(const uint8_t* rom, uint32_t size, uint32_t at, uint16_t open) {
+	if (rom && at + 2 <= size) {
+		uint16_t word;
+		memcpy(&word, rom + at, 2);
+		return word;
+	}
+	return open;
+}
+
 // The 68000's 64 KB pages that are plain memory (host-order words), NULL where neoBusRead and neoBusWrite answer.
 extern const uint8_t* neoReadPage[256];
 extern uint8_t* neoWritePage[256];
@@ -155,6 +188,23 @@ uint16_t neoBusRead(unsigned upper, unsigned lower, uint32_t address);
 void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data);
 void neoIrqUpdate(void);
 void neoZ80Sync(void);                      // the Z80 caught up with the 68000
+void neoMapBank(void);                      // the window at 0x200000 made again from neo.bankBase
+void neoSelectBank(uint16_t data);          // the bank switch every board over 1 MB of program has
+void neoProgramPatch(uint32_t address, uint16_t word);  // a word put over the program's first 64 KB
+
+// src/cartio.c
+extern uint16_t neoWindowPlain;             // bit n: page 0x20 + n is the program's bank alone
+void neoCartLoad(int cart, uint8_t* fix, uint32_t fixSize);  // the picked slot's board (fix: its S ROM)
+bool neoCartBattery(void);
+void neoCartPower(void);
+void neoCartReset(void);
+void neoCartRestore(void);
+void neoCartMapProgram(void);               // after the program's pages are made: those the board changes
+size_t neoCartStateSize(void);              // what of the board isn't in `neo`
+void neoCartStateSave(uint8_t* data);
+void neoCartStateLoad(const uint8_t* data);
+uint16_t neoCartRead(unsigned upper, unsigned lower, uint32_t address, uint16_t open);
+void neoCartWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data);
 
 // src/cpu68k.c
 void neo68kPower(void);
@@ -178,7 +228,8 @@ void neoZ80StateLoad(const uint8_t* data);
 
 // src/lspc.c
 void neoLspcPower(void);
-bool neoLspcPrepare(struct NeoRegionData* c);  // the C ROMs turned to the renderer's layout, at load
+bool neoLspcPrepare(struct NeoRegionData* c, uint32_t* mask);  // the C ROMs turned to the renderer's layout
+                                            // (neoRoms.sprites), at load; mask: neoRoms.spriteMask's
 uint16_t neoLspcRead(uint32_t address, unsigned upper, unsigned lower);
 void neoLspcWrite(uint32_t address, uint16_t data, unsigned upper, unsigned lower);
 uint16_t neoPaletteRead(uint32_t address);
