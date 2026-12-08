@@ -347,6 +347,8 @@ struct NeoPainter {
 	unsigned chainCount;
 	struct NeoChain chains[382];
 	uint16_t lineBuffer[0x200];
+	uint16_t beyond[2][382];         // with no sprite limit, each list's sprites past its 96 (neoVideoOptions)
+	unsigned beyondCount[2];
 };
 // A line's start as drawing sees the board, besides video RAM and the colours.
 struct NeoLine {
@@ -358,7 +360,8 @@ struct NeoLine {
 	uint16_t line;                   // the line starting: the one before is drawn
 	uint8_t latch;                   // NEO_LATCH_*
 	uint8_t animationCounter, animationDisabled, fixBanks;
-	bool black, hideSprites, hideFix;  // the Neo Geo CD's switches
+	bool black, hideSprites, hideFix;  // the Neo Geo CD's switches (or the options')
+	bool noSpriteLimit;              // neoVideoOptions
 };
 void neoLspcPen(uint32_t (*to)[0x2000], unsigned index, uint16_t data);  // a palette entry's colours
 void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l);  // the line before drawn, this one's sprites found

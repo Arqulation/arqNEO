@@ -380,21 +380,29 @@ static void makeChains(struct NeoPainter* p) {
 
 // The sprites on a line, found at its start into the list for its parity (0x8600 even, 0x8680 odd):
 // up to 96, the rest of the list 0.
-static void findSprites(struct NeoPainter* p, unsigned line) {
+// With no limit (an option, not the chip), the ones past 96 go in the painter's own list.
+static void findSprites(struct NeoPainter* p, unsigned line, bool noLimit) {
 	if (p->chainsStale) {
 		makeChains(p);
 	}
 	uint16_t* list = &p->vram[(line & 1) ? 0x8680 : 0x8600];
-	unsigned found = 0;
-	for (unsigned k = 0; k < p->chainCount && found < SPRITES_PER_LINE; k++) {
+	uint16_t* const beyond = p->beyond[line & 1];
+	unsigned found = 0, more = 0;
+	unsigned const most = noLimit ? SPRITES_PER_LINE + 382 : SPRITES_PER_LINE;
+	for (unsigned k = 0; k < p->chainCount && found + more < most; k++) {
 		struct NeoChain const c = p->chains[k];
 		if (!onLine(line, c.y, c.rows)) {
 			continue;
 		}
-		for (unsigned n = c.first; n < c.first + c.count && found < SPRITES_PER_LINE; n++) {
-			list[found++] = (uint16_t) n;
+		for (unsigned n = c.first; n < c.first + c.count && found + more < most; n++) {
+			if (found < SPRITES_PER_LINE) {
+				list[found++] = (uint16_t) n;
+			} else {
+				beyond[more++] = (uint16_t) n;
+			}
 		}
 	}
+	p->beyondCount[line & 1] = more;
 	// The list's rest, and the word after it, cleared.
 	memset(list + found, 0, (SPRITES_PER_LINE - found + 1) * sizeof(uint16_t));
 }
@@ -440,9 +448,12 @@ static void drawSprites(struct NeoPainter* p, const struct NeoLine* l, unsigned 
 			last++;
 		}
 	}
+	// Past a full list, any the limit left out (none unless the option's set; the chip's 96 are all used then).
+	unsigned const beyondCount = l->noSpriteLimit && last == SPRITES_PER_LINE - 1 ? p->beyondCount[line & 1] : 0;
+	const uint16_t* const beyond = p->beyond[line & 1];
 	unsigned x = 0, y = 0, rows = 0, zoomY = 0, zoomX = 0;
-	for (int i = 0; i <= last; i++) {
-		unsigned const n = list[i] & 0x1ff;
+	for (int i = 0; i <= last + (int) beyondCount; i++) {
+		unsigned const n = (i < SPRITES_PER_LINE ? list[i] : beyond[i - SPRITES_PER_LINE]) & 0x1ff;
 		uint16_t const control = vram[0x8200 | n];
 		uint16_t const zoom = vram[0x8000 | n];
 		if (control & 0x40) {
@@ -615,7 +626,15 @@ void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l) {
 			}
 		}
 	}
-	findSprites(p, spriteLine(line));
+	findSprites(p, spriteLine(line), l->noSpriteLimit);
+}
+
+static bool noSpriteLimit, hideSprites, hideFix;  // neoVideoOptions
+
+void neoVideoOptions(bool noLimit, bool noSprites, bool noFix) {
+	noSpriteLimit = noLimit;
+	hideSprites = noSprites;
+	hideFix = noFix;
 }
 
 // The start of line neo.line, with video RAM, the colours and the board's switches as they are now:
@@ -627,10 +646,11 @@ void neoLspcLineStart(void) {
 		neo.lspc.animationCounter, neo.lspc.animationDisabled, neo.lspc.fixBanks,
 		// The Neo Geo CD's own switches: its picture off (black) while 0xff0119 is 0, as at reset, and its
 		// sprites or fix layer hidden.
-		neoRoms.cd && !neoCd.video, neoRoms.cd && neoCd.hideSprites, neoRoms.cd && neoCd.hideFix,
+		neoRoms.cd && !neoCd.video, (neoRoms.cd && neoCd.hideSprites) || hideSprites, (neoRoms.cd && neoCd.hideFix) || hideFix,
+		noSpriteLimit,
 	};
 	if (neoPictureLine(&l)) {
-		findSprites(&live, spriteLine(neo.line));
+		findSprites(&live, spriteLine(neo.line), l.noSpriteLimit);
 	} else {
 		neoLspcLine(&live, &l);
 	}

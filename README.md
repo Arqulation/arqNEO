@@ -66,15 +66,30 @@ own BIOS can't share a board.
   cabinet has them), free play (7) and freeze (8). For a disc: the Neo Geo CD's model (the CDZ by
   default, the front or top loader, or the CDZ with the Universe BIOS), its region (the USA by
   default, Japan or Europe), and the drive's read speed (the model's by default, or twice as fast).
+  Besides: the 68000's clock (12 MHz by default, up to three times that, against slowdown), the
+  borders cropped (the 8 blank columns at each side, and 8 lines top and bottom), turbo buttons and
+  their rate, button combos, high scores, and in Advanced the sprite limit (the hardware's 96 a line,
+  or none) and the sprites and fix layer each shown or hidden.
 - **Controls**: the RetroPad's B, A, Y and X are the Neo Geo's A, B, C and D; Select is a coin on the
   MVS and Select on the AES; L2 is the MVS's service coin and R2 its test button. The four-player
   board takes four pads; the mahjong panel the keyboard (A-N, Left Alt Pon, Space Chi, Left Ctrl Kan,
   Z Ron, Left Shift Reach, 1 Start); the dial and the trackball the mouse or the left stick; a board's
   own panel the pad, with L, R and R3 its operator's menu, clear credit and hopper out. On a multi-slot
-  board R and L are its next and previous game buttons.
+  board R and L are its next and previous game buttons. With Button Combos on, L is A+B, R C+D, L3
+  A+B+C and R3 B+C+D (not on boards that use those buttons).
 - **Saves**: the frontend's save file holds the MVS's battery-backed RAM, the memory card and the
   battery-backed RAM of the cartridges that have it, or the Neo Geo CD's 8 KB internal memory card. The
   MVS's calendar starts at the host's time.
+- **High scores**: with hiscore.dat (MAME's) in the system folder, a cartridge game's high score table
+  is put back when the game has written its own, and saved at exit as `<set>.hi` in the save folder, in
+  MAME's format.
+- **Cheats and achievements**: cheat codes of an address and a byte or word (`10FD82:01`,
+  `10FD82:0101`, or with a space for the colon; several joined by `+`), written before each frame. The
+  68000's 64 KB of work RAM (0x100000) is the system RAM, and in the memory map with the Neo Geo CD's
+  2 MB program RAM, for RetroAchievements and the frontend's cheat search; words are in the host's
+  byte order, as other 68000 cores keep them.
+- **Not here**: the hacks and homebrew that only FinalBurn Neo's lists know (the core takes MAME's
+  sets; any other cartridge loads by its files' names), and a debugger beyond the layer switches.
 
 ## Running without a frontend
 

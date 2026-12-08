@@ -61,17 +61,36 @@ static inline void iack(void) {
 	}
 }
 
+// The 68000's clock against the board's (neoCpuSpeed): 100 percent, its 12 MHz, unless overclocked,
+// when its clocks take that much less of the master clock's time (the remainder carried on).
+static unsigned speed = 100;
+static uint64_t speedCarry;
+
+void neoCpuSpeed(unsigned percent) {
+	speed = percent < 100 ? 100 : percent;
+	speedCarry = 0;
+}
+
+static inline uint64_t time68k(unsigned clocks) {
+	if (__builtin_expect(speed == 100, 1)) {
+		return NEO_MCLK_68K * (uint64_t) clocks;
+	}
+	uint64_t const t = (uint64_t) clocks * NEO_MCLK_68K * 100 + speedCarry;
+	speedCarry = t % speed;
+	return t / speed;
+}
+
 // Time with nothing on the bus; during the RESET instruction's, the 68000 pulls /RESET (src/neo.c).
 static inline void idle(unsigned clocks) {
 	if (cpu.r.reset) {
 		neoResetPulled(clocks);
 	} else {
-		neo.clock += NEO_MCLK_68K * (uint64_t) clocks;
+		neo.clock += time68k(clocks);
 	}
 }
 
 #define M68K_IDLE(clocks) idle(clocks)
-#define M68K_WAIT(clocks) (neo.clock += NEO_MCLK_68K * (uint64_t) (clocks))
+#define M68K_WAIT(clocks) (neo.clock += time68k(clocks))
 #define M68K_READ(upper, lower, address, data) busRead((upper), (lower), (address))
 #define M68K_WRITE(upper, lower, address, data) busWrite((upper), (lower), (address), (data))
 #define M68K_LOCKABLE 1

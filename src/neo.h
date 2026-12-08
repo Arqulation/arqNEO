@@ -138,6 +138,22 @@ void neoClockSet(int year, int month, int day, int weekday, int hour, int minute
 enum NeoMode { NEO_MODE_EXACT, NEO_MODE_BALANCED, NEO_MODE_FAST };
 void neoSetMode(int mode, bool threads);
 
+// The 68000's RAM as it sees it: the work RAM (0x100000-0x1fffff, 64 KB mirrored) and the Neo Geo CD's
+// program RAM (0x000000-0x1fffff, its work RAM the part at 0x100000). A byte at address, or false where
+// there's no RAM there. For cheats and high-score tables.
+bool neoPeek(uint32_t address, uint8_t* value);
+bool neoPoke(uint32_t address, uint8_t value);
+// The work RAM at 0x100000, 64 KB of 16-bit words in the host's byte order (the byte at an even address
+// is a word's high byte), for a frontend to read and write in place; NULL without a game.
+uint8_t* neoWorkRam(void);
+// The Neo Geo CD's 2 MB of program RAM, as the work RAM is kept; NULL for a cartridge.
+uint8_t* neoProgramRam(void);
+// The 68000's clock, as a percentage of the board's 12 MHz (100, the default, and up): faster cuts a
+// game's slowdown, and some games run too fast or go wrong for it. Not in a save state.
+void neoCpuSpeed(unsigned percent);
+// Drawing: no limit of 96 sprites a line (the chip has one; past it sprites go missing, which some games
+// count on), and the sprites or the fix layer hidden. Kept across neoLoad; not in a save state.
+void neoVideoOptions(bool noSpriteLimit, bool hideSprites, bool hideFix);
 size_t neoStateSize(void);
 void neoStateSave(void* data);
 bool neoStateLoad(const void* data, size_t size);

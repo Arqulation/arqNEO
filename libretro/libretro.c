@@ -12,9 +12,11 @@
 
 #include "neo.h"
 #include "files.h"
+#include "hiscore.h"
 #include "libretro.h"
 #include "options.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -39,6 +41,11 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"(Fast Mode Threads), faster on a device with a core to spare. All three give the same pictures and "
 		"sound, frame for frame. Saved states load in any mode.",
 		NULL, "system", { { "fast", "Fast" }, { "balanced", "Balanced" }, { "exact", "Exact" }, { NULL, NULL } }, "fast" },
+	{ "arq_neo_cpu_clock", "CPU Clock", NULL,
+		"The 68000 run faster than the hardware's 12 MHz, which takes away slowdown; some games then run too "
+		"fast or go wrong.",
+		NULL, "system", { { "100", "12 MHz (Hardware)" }, { "150", "18 MHz (150%)" }, { "200", "24 MHz (200%)" },
+			{ "300", "36 MHz (300%)" }, { NULL, NULL } }, "100" },
 	{ "arq_neo_system", "System", NULL,
 		"The arcade board, with coins and its BIOS's settings, or the home console. A disc always plays on the "
 		"Neo Geo CD. Applies on Restart.",
@@ -81,6 +88,21 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Fast mode's picture drawn on a thread of its own, as the device's cores allow. Off keeps it on the "
 		"main thread, for devices whose cores are busy.",
 		NULL, "system_performance", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_crop", "Crop Borders", NULL,
+		"Cuts off the 8 columns at each side that games leave blank (304 wide, as the screen showed it), and "
+		"8 lines top and bottom too.",
+		NULL, "video", { { "disabled", "Off" }, { "sides", "Sides" }, { "all", "Sides, Top and Bottom" }, { NULL, NULL } }, "disabled" },
+	{ "arq_neo_turbo", "Turbo Buttons", NULL,
+		"The buttons that fire again and again while held.",
+		NULL, "input", { { "disabled", "Off" }, { "a", "A" }, { "b", "B" }, { "c", "C" }, { "d", "D" }, { "ab", "A and B" },
+			{ "all", "A, B, C and D" }, { NULL, NULL } }, "disabled" },
+	{ "arq_neo_turbo_rate", "Turbo Rate", NULL,
+		"How fast a turbo button fires: presses a second.",
+		NULL, "input", { { "2", "15 a Second" }, { "3", "10 a Second" }, { "4", "7.5 a Second" }, { "6", "5 a Second" },
+			{ NULL, NULL } }, "2" },
+	{ "arq_neo_macros", "Button Combos", NULL,
+		"L presses A and B together, R C and D, L3 A, B and C, and R3 B, C and D. Not on boards that use L and R.",
+		NULL, "input", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_neo_cd_speed", "CD Read Speed", NULL,
 		"At 2x the Neo Geo CD's drive reads a game's data twice as fast as the model's own (the CDZ's double "
 		"speed, the others' single), so it loads sooner; CD audio plays as it does.",
@@ -89,13 +111,30 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"A memory card in the slot, kept in the game's save file. Home games save to it; on the MVS it carries "
 		"a player's progress.",
 		NULL, "media", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_hiscores", "High Scores", NULL,
+		"Keeps a cartridge game's high score table from one session to the next, as MAME does, where "
+		"hiscore.dat in the system folder lists the game. Applies on Restart.",
+		NULL, "media", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_sprite_limit", "Sprite Limit", NULL,
+		"The hardware draws at most 96 sprites on a line, so crowded scenes lose some. None draws them all, "
+		"against the hardware.",
+		NULL, "advanced", { { "96", "96 a Line (Hardware)" }, { "none", "None" }, { NULL, NULL } }, "96" },
+	{ "arq_neo_layer_sprites", "Show Sprites", NULL,
+		"Off hides the sprites, which draw the backgrounds and characters.",
+		NULL, "advanced", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_layer_fix", "Show Fix Layer", NULL,
+		"Off hides the fix layer, the text and scores in front.",
+		NULL, "advanced", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
 static struct retro_core_option_v2_category categories[] = {
 	{ "system", "System", "The mode, the MVS, the AES or the Neo Geo CD, its BIOS, and the MVS's DIP switches." },
 	{ "system_performance", "System: Performance", "Fast mode's thread." },
-	{ "media", "Media and Saves", "The Neo Geo CD's drive, and the memory card." },
+	{ "video", "Video", "The picture's borders." },
+	{ "input", "Input", "Turbo buttons and button combos." },
+	{ "media", "Media and Saves", "The Neo Geo CD's drive, the memory card and high scores." },
+	{ "advanced", "Advanced", "The sprite limit and the layers." },
 	{ NULL, NULL, NULL },
 };
 
@@ -136,8 +175,13 @@ static bool showOptions(void) {
 			show = optionIs(environ_cb, "arq_neo_mode", "fast");
 		} else if (!strncmp(d->key, "arq_neo_cd_", 11)) {
 			show = !loaded || disc;
-		} else if (!strcmp(d->key, "arq_neo_memory_card")) {
+		} else if (!strcmp(d->key, "arq_neo_memory_card") || !strcmp(d->key, "arq_neo_hiscores")) {
 			show = !loaded || !disc;
+		} else if (!strcmp(d->key, "arq_neo_turbo_rate")) {
+			show = !optionIs(environ_cb, "arq_neo_turbo", "disabled");
+		} else if (!strcmp(d->key, "arq_neo_cpu_clock") || !strcmp(d->key, "arq_neo_crop") || !strcmp(d->key, "arq_neo_turbo")
+			|| !strcmp(d->key, "arq_neo_macros") || !strncmp(d->key, "arq_neo_layer_", 14) || !strcmp(d->key, "arq_neo_sprite_limit")) {
+			show = true;
 		} else if (loaded && disc) {
 			show = false;  // the cartridge systems'
 		} else if (!strcmp(d->key, "arq_neo_bios_mvs") || !strcmp(d->key, "arq_neo_free_play") || !strncmp(d->key, "arq_neo_dip_", 12)) {
@@ -218,13 +262,25 @@ void retro_get_system_info(struct retro_system_info* info) {
 	info->block_extract = true;
 }
 
+// The picture's crop: the columns cut at each side and the lines at the top and bottom.
+static unsigned cropSides, cropLines;
+
+static void readCrop(void) {
+	cropSides = optionIs(environ_cb, "arq_neo_crop", "disabled") || !optionValue(environ_cb, "arq_neo_crop") ? 0 : 8;
+	cropLines = optionIs(environ_cb, "arq_neo_crop", "all") ? 8 : 0;
+}
+
+static struct retro_game_geometry geometry(void) {
+	unsigned const w = NEO_VIDEO_WIDTH - 2 * cropSides, h = NEO_VIDEO_HEIGHT - 2 * cropLines;
+	// The full picture is 4:3; a crop keeps the pixels' shape.
+	return (struct retro_game_geometry) { w, h, NEO_VIDEO_WIDTH, NEO_VIDEO_HEIGHT,
+		4.0f / 3.0f * ((float) w / NEO_VIDEO_WIDTH) * ((float) NEO_VIDEO_HEIGHT / h) };
+}
+
 void retro_get_system_av_info(struct retro_system_av_info* info) {
 	memset(info, 0, sizeof(*info));
-	info->geometry.base_width = NEO_VIDEO_WIDTH;
-	info->geometry.base_height = NEO_VIDEO_HEIGHT;
-	info->geometry.max_width = NEO_VIDEO_WIDTH;
-	info->geometry.max_height = NEO_VIDEO_HEIGHT;
-	info->geometry.aspect_ratio = 4.0f / 3.0f;
+	readCrop();
+	info->geometry = geometry();
 	info->timing.fps = NEO_FRAME_RATE;
 	info->timing.sample_rate = NEO_AUDIO_RATE;
 }
@@ -245,6 +301,7 @@ static void setClock(void) {
 
 void retro_reset(void) {
 	if (loaded) {
+		hiscoreReset();
 		neoPower();
 	}
 }
@@ -274,6 +331,12 @@ void retro_reset(void) {
 #define CABINET \
 	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Service Coin (MVS)" }, \
 	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Test Button (MVS)" },
+
+// Whether the Button Combos option is on and the board leaves L, R, L3 and R3 free.
+static bool combos(void) {
+	return optionIs(environ_cb, "arq_neo_macros", "enabled")
+		&& (disc || (neoSlots() <= 1 && neoControls() != NEO_CONTROLS_PANEL && neoControls() != NEO_CONTROLS_MAHJONG));
+}
 
 // The buttons each kind of cabinet uses. The mahjong panel's keys are the keyboard's, as MAME has them:
 // A-N, Left Alt Pon, Space Chi, Left Ctrl Kan, Z Ron, Left Shift Reach, 1 Start.
@@ -332,12 +395,11 @@ static void setDescriptors(void) {
 	static const struct retro_input_descriptor home[] = {
 		PLAYER_HOME(0) PLAYER_HOME(1) { 0, 0, 0, 0, NULL },
 	};
-	if (disc) {
-		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) home);
-		return;
-	}
 	const struct retro_input_descriptor* list = joysticks;
-	switch (neoControls()) {
+	switch (disc ? -1 : neoControls()) {
+	case -1:
+		list = home;
+		break;
 	case NEO_CONTROLS_FOUR_PLAYERS:
 		list = four;
 		break;
@@ -354,17 +416,33 @@ static void setDescriptors(void) {
 		list = panel;
 		break;
 	}
-	static struct retro_input_descriptor withSlots[64];
-	if (neoSlots() > 1 && neoControls() != NEO_CONTROLS_PANEL) {
+	static const struct {
+		unsigned id;
+		const char* description;
+	} comboButtons[] = {
+		{ RETRO_DEVICE_ID_JOYPAD_L, "A+B" }, { RETRO_DEVICE_ID_JOYPAD_R, "C+D" },
+		{ RETRO_DEVICE_ID_JOYPAD_L3, "A+B+C" }, { RETRO_DEVICE_ID_JOYPAD_R3, "B+C+D" },
+	};
+	bool const slotButtons = !disc && neoSlots() > 1 && neoControls() != NEO_CONTROLS_PANEL;
+	if (slotButtons || combos()) {
+		static struct retro_input_descriptor more[96];
+		size_t const most = sizeof(more) / sizeof(more[0]) - 1;
 		size_t n = 0;
-		while (list[n].description && n + 3 < sizeof(withSlots) / sizeof(withSlots[0])) {
-			withSlots[n] = list[n];
+		while (list[n].description && n < most) {
+			more[n] = list[n];
 			n++;
 		}
-		withSlots[n++] = slots[0];
-		withSlots[n++] = slots[1];
-		withSlots[n] = (struct retro_input_descriptor) {0, 0, 0, 0, NULL};
-		list = withSlots;
+		for (unsigned i = 0; slotButtons && i < 2 && n < most; i++) {
+			more[n++] = slots[i];
+		}
+		unsigned const players = !disc && neoControls() == NEO_CONTROLS_FOUR_PLAYERS ? 4 : 2;
+		for (unsigned p = 0; combos() && p < players; p++) {
+			for (size_t i = 0; i < sizeof(comboButtons) / sizeof(comboButtons[0]) && n < most; i++) {
+				more[n++] = (struct retro_input_descriptor) { p, RETRO_DEVICE_JOYPAD, 0, comboButtons[i].id, comboButtons[i].description };
+			}
+		}
+		more[n] = (struct retro_input_descriptor) {0, 0, 0, 0, NULL};
+		list = more;
 	}
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) list);
 }
@@ -383,6 +461,32 @@ static void setMode(void) {
 	int const mode = optionIs(environ_cb, "arq_neo_mode", "exact") ? NEO_MODE_EXACT
 		: optionIs(environ_cb, "arq_neo_mode", "balanced") ? NEO_MODE_BALANCED : NEO_MODE_FAST;
 	neoSetMode(mode, !optionIs(environ_cb, "arq_neo_threads", "disabled"));
+}
+
+// The CPU clock, the sprite limit and the layers.
+static void setSpeedAndLayers(void) {
+	const char* const clock = optionValue(environ_cb, "arq_neo_cpu_clock");
+	neoCpuSpeed(clock ? (unsigned) atoi(clock) : 100);
+	neoVideoOptions(optionIs(environ_cb, "arq_neo_sprite_limit", "none"), optionIs(environ_cb, "arq_neo_layer_sprites", "disabled"),
+		optionIs(environ_cb, "arq_neo_layer_fix", "disabled"));
+}
+
+// The work RAM for achievements and cheat search: 64 KB at 0x100000, and on the Neo Geo CD the 2 MB of
+// program RAM around it, as the 68000 sees them. Words are in the host's order, as other 68000 cores keep
+// them.
+static void setMemoryMap(void) {
+	static struct retro_memory_descriptor descriptors[2];
+	static struct retro_memory_map map = { descriptors, 0 };
+	memset(descriptors, 0, sizeof(descriptors));
+	if (disc) {
+		descriptors[0] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, neoWorkRam(), 0, 0x100000, 0, 0, 0x10000, "W" };
+		descriptors[1] = (struct retro_memory_descriptor) { 0, neoProgramRam(), 0, 0x000000, 0, 0, 0x200000, "P" };
+		map.num_descriptors = 2;
+	} else {
+		descriptors[0] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, neoWorkRam(), 0, 0x100000, 0, 0, 0x10000, NULL };
+		map.num_descriptors = 1;
+	}
+	environ_cb(RETRO_ENVIRONMENT_SET_MEMORY_MAPS, &map);
 }
 
 bool retro_load_game(const struct retro_game_info* game) {
@@ -410,6 +514,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	setClock();
 	setCdSpeed();
 	setMode();
+	setSpeedAndLayers();
 	char problem[1024];
 	if (!neoLoad(game->path, &config, problem, sizeof(problem))) {
 		arqLoadError(environ_cb, log_cb, "arqNEO", "%s", problem);
@@ -421,6 +526,13 @@ bool retro_load_game(const struct retro_game_info* game) {
 	neoCardInsert(!optionIs(environ_cb, "arq_neo_memory_card", "disabled"));
 	setDescriptors();
 	showOptions();
+	setMemoryMap();
+	readCrop();
+	if (!disc && neoGame.set && !optionIs(environ_cb, "arq_neo_hiscores", "disabled")) {
+		const char* saveFolder = NULL;
+		environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &saveFolder);
+		hiscoreStart(systemFolder, saveFolder, game->path, neoGame.set->name);
+	}
 	if (log_cb && disc) {
 		log_cb(RETRO_LOG_INFO, "arqNEO: a disc on the Neo Geo CD, %s%s%s\n",
 			neoBios.universe ? "the Universe BIOS" : "SNK's BIOS", problem[0] ? "; " : "", problem);
@@ -444,6 +556,7 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 }
 
 void retro_unload_game(void) {
+	hiscoreStop();
 	loaded = disc = false;
 	neoUnload();
 }
@@ -485,11 +598,35 @@ static void readMahjong(void) {
 	}
 }
 
+// Counts frames for the turbo buttons.
+static unsigned turboFrame;
+
+// The buttons the Turbo Buttons option names.
+static uint8_t turboButtons(void) {
+	static const struct {
+		const char* value;
+		uint8_t bits;
+	} choices[] = {
+		{"a", NEO_A}, {"b", NEO_B}, {"c", NEO_C}, {"d", NEO_D}, {"ab", NEO_A | NEO_B}, {"all", NEO_A | NEO_B | NEO_C | NEO_D},
+	};
+	for (size_t i = 0; i < sizeof(choices) / sizeof(choices[0]); i++) {
+		if (optionIs(environ_cb, "arq_neo_turbo", choices[i].value)) {
+			return choices[i].bits;
+		}
+	}
+	return 0;
+}
+
 static void readInput(void) {
 	memset(&neoInput, 0, sizeof(neoInput));
 	bool const aes = system_ == NEO_SYSTEM_AES;
 	int const controls = neoControls();
 	unsigned const players = controls == NEO_CONTROLS_FOUR_PLAYERS ? 4 : 2;
+	// A turbo button is held for the rate's frames, then let go for as many.
+	const char* const rate = optionValue(environ_cb, "arq_neo_turbo_rate");
+	unsigned const frames = rate && atoi(rate) > 0 ? (unsigned) atoi(rate) : 2;
+	uint8_t const released = (turboFrame++ / frames) & 1 ? turboButtons() : 0;
+	bool const useCombos = combos();
 	for (unsigned p = 0; p < players; p++) {
 		static const struct {
 			unsigned id;
@@ -503,6 +640,19 @@ static void readInput(void) {
 		for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
 			if (input_state_cb(p, RETRO_DEVICE_JOYPAD, 0, map[i].id)) {
 				neoInput.joypad[p] |= map[i].bit;
+			}
+		}
+		neoInput.joypad[p] &= (uint8_t) ~released;
+		static const struct {
+			unsigned id;
+			uint8_t bits;
+		} comboMap[] = {
+			{RETRO_DEVICE_ID_JOYPAD_L, NEO_A | NEO_B}, {RETRO_DEVICE_ID_JOYPAD_R, NEO_C | NEO_D},
+			{RETRO_DEVICE_ID_JOYPAD_L3, NEO_A | NEO_B | NEO_C}, {RETRO_DEVICE_ID_JOYPAD_R3, NEO_B | NEO_C | NEO_D},
+		};
+		for (size_t i = 0; useCombos && i < sizeof(comboMap) / sizeof(comboMap[0]); i++) {
+			if (input_state_cb(p, RETRO_DEVICE_JOYPAD, 0, comboMap[i].id)) {
+				neoInput.joypad[p] |= comboMap[i].bits;
 			}
 		}
 		if (input_state_cb(p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START)) {
@@ -575,15 +725,81 @@ static void readInput(void) {
 	}
 }
 
+// Cheats: codes of an address and a byte or a word, "AAAAAA:VV", "AAAAAA:VVVV" or with a space for the
+// colon, joined by '+', written into memory before each frame.
+#define MOST_CHEATS 256
+static struct {
+	uint32_t address;
+	uint8_t value;
+} cheats[MOST_CHEATS];
+static unsigned cheatCount;
+
+static void applyCheats(void) {
+	for (unsigned i = 0; i < cheatCount; i++) {
+		neoPoke(cheats[i].address, cheats[i].value);
+	}
+}
+
+void retro_cheat_reset(void) {
+	cheatCount = 0;
+}
+
+void retro_cheat_set(unsigned index, bool enabled, const char* code) {
+	(void) index;
+	if (!enabled || !code) {
+		return;
+	}
+	while (*code) {
+		char* end;
+		unsigned long const address = strtoul(code, &end, 16);
+		if (end == code || (*end != ':' && *end != ' ' && *end != '-')) {
+			break;
+		}
+		const char* const valueAt = end + 1;
+		unsigned long const value = strtoul(valueAt, &end, 16);
+		size_t const digits = (size_t) (end - valueAt);
+		if (!digits || digits > 4) {
+			break;
+		}
+		// A word's high byte first, as the 68000 keeps it.
+		for (size_t b = digits > 2 ? 2 : 1; b-- > 0 && cheatCount < MOST_CHEATS;) {
+			cheats[cheatCount].address = (uint32_t) (address + (digits > 2 ? 1 - b : 0));
+			cheats[cheatCount++].value = (uint8_t) (value >> (8 * b));
+		}
+		while (*end && (*end == '+' || isspace((unsigned char) *end))) {
+			end++;
+		}
+		code = end;
+	}
+	if (log_cb && cheatCount) {
+		log_cb(RETRO_LOG_INFO, "arqNEO: %u cheat writes a frame\n", cheatCount);
+	}
+}
+
 void retro_run(void) {
 	optionsRefresh(environ_cb);
 	neoCardInsert(!optionIs(environ_cb, "arq_neo_memory_card", "disabled"));
 	setCdSpeed();
 	setMode();
+	setSpeedAndLayers();
+	static bool combosWere;
+	if (combos() != combosWere) {
+		combosWere = !combosWere;
+		setDescriptors();
+	}
+	unsigned const sides = cropSides, lines = cropLines;
+	readCrop();
+	if (sides != cropSides || lines != cropLines) {
+		struct retro_game_geometry g = geometry();
+		environ_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &g);
+	}
 	input_poll_cb();
 	readInput();
+	applyCheats();
 	neoRunFrame();
-	video_cb(neoVideo, NEO_VIDEO_WIDTH, NEO_VIDEO_HEIGHT, NEO_VIDEO_WIDTH * sizeof(uint32_t));
+	hiscoreFrame();
+	video_cb(neoVideo + cropLines * NEO_VIDEO_WIDTH + cropSides, NEO_VIDEO_WIDTH - 2 * cropSides, NEO_VIDEO_HEIGHT - 2 * cropLines,
+		NEO_VIDEO_WIDTH * sizeof(uint32_t));
 	if (neoAudioCount) {
 		audio_batch_cb(neoAudio, neoAudioCount);
 	}
@@ -605,18 +821,12 @@ bool retro_unserialize(const void* data, size_t size) {
 	return loaded && neoStateLoad(data, size);
 }
 
-void retro_cheat_reset(void) {
-}
-
-void retro_cheat_set(unsigned index, bool enabled, const char* code) {
-	(void) index;
-	(void) enabled;
-	(void) code;
-}
-
 void* retro_get_memory_data(unsigned id) {
 	if (id == RETRO_MEMORY_SAVE_RAM && loaded) {
 		return neoSaveData();
+	}
+	if (id == RETRO_MEMORY_SYSTEM_RAM && loaded) {
+		return neoWorkRam();
 	}
 	return NULL;
 }
@@ -624,6 +834,9 @@ void* retro_get_memory_data(unsigned id) {
 size_t retro_get_memory_size(unsigned id) {
 	if (id == RETRO_MEMORY_SAVE_RAM && loaded) {
 		return neoSaveSize();
+	}
+	if (id == RETRO_MEMORY_SYSTEM_RAM && loaded) {
+		return 0x10000;
 	}
 	return 0;
 }

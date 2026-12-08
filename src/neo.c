@@ -1339,6 +1339,38 @@ void neoSetMode(int mode, bool threads) {
 // States: the machine up to the board's slots' RAM, the processors and the sound chip's insides, then
 // each slot's chips' own state; or the Neo Geo CD's hardware.
 
+// The 68000's RAM, through its write pages (RAM is all that's written there directly; ROM's pages
+// have none). Words are in the host's byte order, little-endian here as elsewhere: an address's byte is
+// at its offset with bit 0 flipped.
+bool neoPeek(uint32_t address, uint8_t* value) {
+	address &= 0xffffff;
+	if (!loaded || address >= 0x200000 || !neoWritePage[address >> 16]) {
+		return false;
+	}
+	*value = neoWritePage[address >> 16][(address & 0xffff) ^ 1];
+	return true;
+}
+
+bool neoPoke(uint32_t address, uint8_t value) {
+	address &= 0xffffff;
+	if (!loaded || address >= 0x200000 || !neoWritePage[address >> 16]) {
+		return false;
+	}
+	neoWritePage[address >> 16][(address & 0xffff) ^ 1] = value;
+	return true;
+}
+
+uint8_t* neoWorkRam(void) {
+	if (!loaded) {
+		return NULL;
+	}
+	return neoRoms.cd ? neoCd.program + 0x100000 : neo.ram;
+}
+
+uint8_t* neoProgramRam(void) {
+	return loaded && neoRoms.cd ? neoCd.program : NULL;
+}
+
 static const char stateTag[8] = "arqNEO4";
 static const char cdStateTag[8] = "arqNCD3";
 
