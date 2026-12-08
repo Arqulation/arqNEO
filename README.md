@@ -10,7 +10,7 @@ included (`docs/PLAN.md` has the order of the work).
 
 | Part | State |
 |---|---|
-| Set loading | MAME 0.289's 282 Neo Geo sets, as MAME names and lays them out: the set's zip, and a clone's parent zip beside it, searched by CRC first and by file name after. |
+| Set loading | MAME 0.289's 282 Neo Geo sets and the 33 cartridges of its software list that the driver doesn't have, as MAME names and lays them out: the set's zip, and a clone's parent zip beside it, searched by CRC first and by file name after. A plain cartridge whose files aren't MAME's is loaded by its files' names. |
 | Cartridge decryption | Done once, at load, ported from MAME: the NEO-CMC42 and NEO-CMC50 sprite and fix layer encryption, NEO-CMC50's sound program, NEO-PCM2's samples, the program scrambling of NEO-SMA, NEO-PVC and the 2002 boards, the overlay board's, and the 27 bootleg boards' scrambles. Each region is checked against what MAME 0.285 holds after its own decryption (`tests/regions.c`). |
 | Cartridge chips | What the boards do while the game runs: the bank switch, NEO-SMA (its banks, ID and random numbers), NEO-PVC (its RAM, colour packing and banks), PRO-CT0, the challenge and overlay boards, the battery-backed RAM boards and their own control panel, the fix layer's tile banks, and the bootleg boards' banks and RAM. |
 | .neo files | Read (TerraOnion's format), except for cartridges whose boards do more than bank their program. Not yet checked against a real file. |
@@ -25,9 +25,18 @@ included (`docs/PLAN.md` has the order of the work).
 
 ## Sets
 
-arqNEO knows the sets by their MAME 0.289 names, one zip per set. A clone needs its parent's zip in the
-same folder. A file found by its name but not its CRC is used, and the core says how many there were;
-the files MAME marks as bad dumps are counted the same way.
+arqNEO knows the sets by their MAME 0.289 names, one zip per set: the driver's, and the cartridges of
+MAME's software list (`hash/neogeo.xml`) that the driver doesn't have, home-made games mostly. A clone
+needs its parent's zip in the same folder. A file found by its name but not its CRC is used, and the
+core says how many there were; the files MAME marks as bad dumps are counted the same way. A file a set
+shares with another set is also found in that set's zip, in the same folder.
+
+A plain cartridge (no chip of its own) whose zip isn't one of those sets, or whose files are another
+version's than MAME lists, is loaded by its files' names: the P, S, M, V and C ROMs (`p1`, `c1`, `c2`,
+the part as the extension or the name's end), each part's files in order, and the C ROMs in pairs. A
+known set loads so only if every part comes out the size MAME's set has. A zip with the name of a Neo
+Geo set but none of its files, which is most likely another board's set of the same name, is said to
+be so.
 
 ## Discs
 
@@ -92,7 +101,7 @@ submodule is Arqulators, the code the Arqulation emulators share: here the libre
 standalone app, `retrorun` (which runs any libretro core headless), the disc reader and miniz, which
 reads the zips.
 
-`src/sets.inc`, the table of sets, is made from MAME's source by `tools/mksets.py`:
+`src/sets.inc`, the table of sets, is made from MAME's driver and software list by `tools/mksets.py`:
 
 ```sh
 python3 tools/mksets.py <MAME 0.289 source folder> > src/sets.inc
@@ -104,9 +113,9 @@ It holds no names: sets and files are known by the CRC-32 of their names. `tools
 ## Licence
 
 GPL-2.0-or-later (`LICENSE`). The cartridge decryption is ported from MAME 0.289, and the table of sets
-is made from MAME's driver; the MAME files they come from are BSD-3-Clause
-(`LICENSES/BSD-3-Clause-MAME.txt`). The sound chip's SSG and ADPCM follow ymfm (BSD-3-Clause,
-`LICENSES/BSD-3-Clause-ymfm.txt`) as Geolith's C port has it (BSD-3-Clause,
+is made from MAME's driver and its software list; the driver files they come from are BSD-3-Clause
+(`LICENSES/BSD-3-Clause-MAME.txt`), and the software list is CC0. The sound chip's SSG and ADPCM follow
+ymfm (BSD-3-Clause, `LICENSES/BSD-3-Clause-ymfm.txt`) as Geolith's C port has it (BSD-3-Clause,
 `LICENSES/BSD-3-Clause-Geolith.txt`), and the Neo Geo CD's hardware follows Geolith's (the same
-licence). miniz, in Arqulators' `deps/libchdr/deps/miniz-3.1.1`, is MIT; Arqulators' disc reader
-brings libchdr (BSD-3-Clause) and the decoders it lists.
+licence). miniz, in Arqulators' `deps/libchdr/deps/miniz-3.1.1`, is MIT; Arqulators' disc reader brings
+libchdr (BSD-3-Clause) and the decoders it lists.

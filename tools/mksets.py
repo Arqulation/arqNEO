@@ -8,8 +8,11 @@
     tools/mksets.py MAME_SOURCE > src/sets.inc
 
 MAME_SOURCE is a MAME source tree (0.289, the version the table was made from), of which only
-src/mame/snk/neogeo.cpp is read: each set's ROM_START block, its GAME line and its machine
-configuration (which names the set's cartridge type and its controls), and the BIOSes' list.
+src/mame/snk/neogeo.cpp and hash/neogeo.xml are read. From the driver: each set's ROM_START block, its
+GAME line and its machine configuration (which names the set's cartridge type and its controls), and
+the BIOSes' list. From the software list (CC0): the cartridges the driver doesn't have, home-made ones
+mostly, each laid out as MAME's cartridge slot loads a software list's cartridge
+(src/devices/bus/neogeo/slot.cpp), with a joystick.
 
 The table holds no names. A set is known by the CRC-32 of its name (the name of its zip, without .zip,
 in lower case), and its parent by the CRC-32 of the parent's name, so that a clone's zip can find its
@@ -29,9 +32,11 @@ It stops on any ROM macro or machine configuration it doesn't know, so a new one
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 import zlib
 
 DRIVER = "src/mame/snk/neogeo.cpp"
+SOFTWARE = "hash/neogeo.xml"
 
 # MAME's cartridge types by the CRC-32 of their names, with the name src/carts.h gives each: the chip and
 # the cartridge's number, or BOOT_nn for the bootleg boards in MAME's order (src/devices/bus/neogeo/carts.cpp).
@@ -236,6 +241,69 @@ def steps_of(name, body):
 	return steps, japan
 
 
+# The software list's data areas, and arqNEO's regions.
+AREAS = {
+	"maincpu": "NEO_R_P", "fixed": "NEO_R_S", "audiocpu": "NEO_R_M", "audiocrypt": "NEO_R_MCRYPT",
+	"ymsnd:adpcma": "NEO_R_V1", "ymsnd:adpcmb": "NEO_R_V2", "sprites": "NEO_R_C",
+}
+
+# Its load flags as the driver's macros: bytes at a time, reversed or not, bytes passed over after each.
+SOFTWARE_LOADS = {
+	None: LOADS["ROM_LOAD"], "load16_byte": LOADS["ROM_LOAD16_BYTE"], "load16_word_swap": LOADS["ROM_LOAD16_WORD_SWAP"],
+	"load32_byte": LOADS["ROM_LOAD32_BYTE"], "load32_word_swap": LOADS["ROM_LOAD32_WORD_SWAP"],
+}
+
+
+def software_steps(name, part):
+	"""A software list cartridge as steps, as MAME's slot loads one: each data area a region, and the Z80's
+	program again at 0x10000 after itself."""
+	steps = []
+	for area in part.findall("dataarea"):
+		tag = area.get("name")
+		if tag not in AREAS:
+			sys.exit("mksets: software %08x: unknown data area %s" % (crc(name), tag))
+		region = AREAS[tag]
+		size = number(area.get("size"))
+		fill = number(area.get("value")) if area.get("value") else 0
+		if tag == "audiocrypt":
+			# Decrypted into a Z80 region of its own size and 64 KB more.
+			steps.append(["NEO_STEP_REGION", "NEO_R_M", 0, 0, 0, size + 0x10000, 1, 0, ["0"]])
+		steps.append(["NEO_STEP_REGION", region, 0, 0, 0, size + (0x10000 if tag == "audiocpu" else 0), 1, 0, [str(fill)]])
+		last = None
+		file_used = 0
+		for rom in area.findall("rom"):
+			flag = rom.get("loadflag")
+			status = rom.get("status")
+			flags = (["NEO_ROM_BADDUMP"] if status == "baddump" else []) + (["NEO_ROM_NODUMP"] if status == "nodump" else [])
+			offset = number(rom.get("offset", "0"))
+			length = number(rom.get("size"))
+			if flag in SOFTWARE_LOADS and rom.get("name"):
+				group, reverse, skip = SOFTWARE_LOADS[flag]
+				f = (["NEO_ROM_SWAP"] if reverse else []) + flags
+				file_crc = int(rom.get("crc", "0"), 16)
+				steps.append(["NEO_STEP_LOAD", region, crc(rom.get("name")), file_crc, offset, length, group, skip, f, length])
+				last = (len(steps) - 1, group, skip, f)
+				file_used = length
+			elif flag in ("continue", "reload", "ignore"):
+				if last is None:
+					sys.exit("mksets: software %08x: %s with no file before it" % (crc(name), flag))
+				index, group, skip, f = last
+				first = steps[index]
+				op = {"continue": "NEO_STEP_CONTINUE", "reload": "NEO_STEP_RELOAD", "ignore": "NEO_STEP_IGNORE"}[flag]
+				if flag != "reload":
+					file_used += length
+				steps.append([op, region, first[2], first[3], offset, length, group, skip, list(f)])
+				steps[index][9] = max(steps[index][9], file_used)
+			elif flag == "fill":
+				steps.append(["NEO_STEP_FILL", region, 0, number(rom.get("value", "0")), offset, length, 1, 0, []])
+				last = None
+			else:
+				sys.exit("mksets: software %08x: unknown load flag %s" % (crc(name), flag))
+		if tag == "audiocpu":
+			steps.append(["NEO_STEP_COPY", region, 0, 0, 0x10000, size, 1, 0, [region]])
+	return steps
+
+
 def machine_configs(text):
 	"""Each machine configuration's body, by name."""
 	configs = {}
@@ -315,7 +383,7 @@ def main():
 	if len(games) != len(re.findall(r"^GAME\(", text, re.M)):
 		sys.exit("mksets: a GAME line wasn't understood")
 
-	print("// Made by tools/mksets.py from MAME 0.289's neogeo.cpp; edit the tool, not this.")
+	print("// Made by tools/mksets.py from MAME 0.289's neogeo.cpp and hash/neogeo.xml; edit the tool, not this.")
 	print()
 	all_steps, sets = [], []
 	for name, parent, config, flags in games:
@@ -332,6 +400,26 @@ def main():
 		first = len(all_steps)
 		all_steps += steps
 		sets.append((crc(name), 0 if parent == "neogeo" else crc(parent), cart, controls, sorted(set_flags), first, len(steps)))
+
+	# The software list's cartridges the driver doesn't have.
+	driver_sets = {g[0] for g in games}
+	for software in ET.parse(os.path.join(sys.argv[1], SOFTWARE)).getroot().findall("software"):
+		name = software.get("name")
+		if name in driver_sets:
+			continue
+		part = software.find("part")
+		cart = "ROM"
+		for feature in part.findall("feature"):
+			if feature.get("name") == "slot":
+				if crc(feature.get("value")) not in CARTS:
+					sys.exit("mksets: software %08x: unknown cartridge type %08x" % (crc(name), crc(feature.get("value"))))
+				cart = CARTS[crc(feature.get("value"))]
+		set_flags = {"NEO_SET_MEMCARD"} | ({"NEO_SET_NOT_WORKING"} if software.get("supported") == "no" else set())
+		steps = software_steps(name, part)
+		first = len(all_steps)
+		all_steps += steps
+		parent = software.get("cloneof")
+		sets.append((crc(name), crc(parent) if parent else 0, cart, "NEO_CONTROLS_JOYSTICK", sorted(set_flags), first, len(steps)))
 
 	print("static const struct NeoStep neoSteps[] = {")
 	for s in all_steps:

@@ -3,8 +3,10 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // A set loaded as MAME loads it: each region made and filled, each file found in the set's zip or its
-// parent's (a split set's clone holds only the files that differ) and spread over its region; then
-// what the cartridge's chips did to the ROMs undone (src/carts.c).
+// parent's (a split set's clone holds only the files that differ), or in the zip of another set beside
+// them that has the same file, and spread over its region; then what the cartridge's chips did to the
+// ROMs undone (src/carts.c). A zip that isn't one of the sets, or a plain cartridge's whose files aren't
+// the ones MAME lists, is loaded by its files' names as a plain cartridge (P, S, M, V and C ROMs).
 
 #include "sets.h"
 #include "crc32.h"
@@ -92,7 +94,44 @@ static bool fail(struct NeoGame* g, const char* why) {
 	return false;
 }
 
-bool neoGameLoad(struct NeoGame* g, const char* path) {
+// A file that neither the set's zip nor its parent's has, from the zip of another set beside them that
+// lists the same file (by its CRC and size): home-made cartridges' zips share files that way. `other`
+// keeps the last such zip open, and `otherName` its set's name.
+static int findElsewhere(const char* path, const struct NeoSet* set, uint32_t crc, uint32_t size, struct NeoZip* other,
+	uint32_t* otherName) {
+	for (size_t i = 0; i < NEO_SET_COUNT; i++) {
+		const struct NeoSet* const o = &neoSets[i];
+		if (o == set || o->name == set->parent) {
+			continue;
+		}
+		bool listed = false;
+		for (unsigned k = 0; k < o->count && !listed; k++) {
+			const struct NeoStep* const t = &neoSteps[o->first + k];
+			listed = t->op == NEO_STEP_LOAD && t->crc == crc && t->fileSize == size;
+		}
+		if (!listed) {
+			continue;
+		}
+		if (*otherName != o->name) {
+			neoZipClose(other);
+			*otherName = 0;
+			char where[4096 + 256];
+			if (!neoZipFindBeside(path, o->name, where, sizeof(where)) || !neoZipOpen(other, where)) {
+				continue;
+			}
+			*otherName = o->name;
+		}
+		int in = 0;
+		bool renamed = false;
+		int const at = neoZipFindFile(other, 1, crc, 0, size, &in, &renamed);
+		if (at >= 0 && !renamed) {
+			return at;
+		}
+	}
+	return -1;
+}
+
+static bool loadListed(struct NeoGame* g, const char* path) {
 	memset(g, 0, sizeof(*g));
 	g->set = neoSetByName(path);
 	if (!g->set) {
@@ -101,9 +140,10 @@ bool neoGameLoad(struct NeoGame* g, const char* path) {
 		return false;
 	}
 	g->cart = g->set->cart;
-	// The set's zip and its parent's.
-	struct NeoZip zip[2];
+	// The set's zip, its parent's, and another set's with a file of theirs.
+	struct NeoZip zip[3];
 	memset(zip, 0, sizeof(zip));
+	uint32_t otherName = 0;
 	if (!neoZipOpen(&zip[0], path)) {
 		return fail(g, "the zip couldn't be read");
 	}
@@ -112,6 +152,7 @@ bool neoGameLoad(struct NeoGame* g, const char* path) {
 		neoZipOpen(&zip[1], other);
 	}
 	int missing = 0;
+	int loaded = 0;  // the set's files found, its own BIOSes aside
 	char missingList[256] = "";
 	bool failed = false;
 	uint8_t* file = NULL;  // the last file found, which a continue or reload reads more of
@@ -165,6 +206,10 @@ bool neoGameLoad(struct NeoGame* g, const char* path) {
 			int in = -1;
 			int found = neoZipFindFile(zip, 2, s->crc, s->name, fileSize, &in, &renamed);
 			if (found < 0) {
+				found = findElsewhere(path, g->set, s->crc, fileSize, &zip[2], &otherName);
+				in = 2;
+			}
+			if (found < 0) {
 				fileMissing = true;
 				if (s->op == NEO_STEP_BIOS) {
 					break;
@@ -178,6 +223,7 @@ bool neoGameLoad(struct NeoGame* g, const char* path) {
 				break;
 			}
 			g->renamed += renamed;
+			loaded += s->op == NEO_STEP_LOAD;
 			file = neoZipExtract(&zip[in], found, fileSize);
 			if (!file) {
 				snprintf(g->problem, sizeof(g->problem), "a file in the zip couldn't be unpacked");
@@ -230,7 +276,15 @@ bool neoGameLoad(struct NeoGame* g, const char* path) {
 	bool const parentFound = zip[1].open;
 	neoZipClose(&zip[0]);
 	neoZipClose(&zip[1]);
+	neoZipClose(&zip[2]);
 	if (failed) {
+		return fail(g, NULL);
+	}
+	if (missing && !loaded && !g->renamed) {
+		// Not one of its files: most likely another board's set of the same name.
+		snprintf(g->problem, sizeof(g->problem),
+			"none of the set's %d files are in the zip, so it may be another system's set with the same name (by CRC: %s)", missing,
+			missingList);
 		return fail(g, NULL);
 	}
 	if (missing) {
@@ -249,4 +303,209 @@ bool neoGameLoad(struct NeoGame* g, const char* path) {
 			g->renamed == 1 ? "" : "s");
 	}
 	return true;
+}
+
+// A file's part in a cartridge by its name: P, S, M, V or C and its number, as the extension has it
+// (316-c1.c2 is C2) or the name's end before an extension that doesn't (game-p1.bin is P1). 0 for none.
+static char filePart(const char* path, unsigned* number) {
+	const char* slash = strrchr(path, '/');
+	const char* name = slash ? slash + 1 : path;
+	const char* dot = strrchr(name, '.');
+	for (int pass = 0; pass < 2; pass++) {
+		// First the extension; then the name without it.
+		const char* start = pass == 0 ? (dot ? dot + 1 : NULL) : name;
+		const char* end = pass == 0 ? (dot ? name + strlen(name) : NULL) : (dot ? dot : name + strlen(name));
+		if (!start || end <= start) {
+			continue;
+		}
+		const char* digits = end;
+		while (digits > start && isdigit((unsigned char) digits[-1])) {
+			digits--;
+		}
+		if (digits == end || digits - 1 < start || end - digits > 3) {
+			continue;
+		}
+		char const part = (char) tolower((unsigned char) digits[-1]);
+		bool const alone = digits - 1 == start || !isalnum((unsigned char) digits[-2]);
+		if (strchr("pcsmv", part) && alone) {
+			*number = (unsigned) strtoul(digits, NULL, 10);
+			return part;
+		}
+	}
+	return 0;
+}
+
+struct LooseFile {
+	char part;
+	unsigned number;
+	int index;
+	uint32_t size;
+};
+
+static int byPart(const void* a, const void* b) {
+	const struct LooseFile* x = a;
+	const struct LooseFile* y = b;
+	if (x->part != y->part) {
+		return x->part < y->part ? -1 : 1;
+	}
+	return x->number < y->number ? -1 : x->number > y->number;
+}
+
+// A plain cartridge's files by their names: the P ROMs one after another (as MAME's software list loads
+// them, each word's bytes swapped), the S ROM, the M ROM (its first 64 KB again after itself, as MAME's
+// slot lays it out), the V ROMs one after another, and the C ROMs in pairs, each pair's bytes taken in
+// turn.
+static bool loadLoose(struct NeoGame* g, const char* path) {
+	memset(g, 0, sizeof(*g));
+	g->cart = NEO_CART_ROM;
+	struct NeoZip zip;
+	memset(&zip, 0, sizeof(zip));
+	if (!neoZipOpen(&zip, path)) {
+		return fail(g, "the zip couldn't be read");
+	}
+	struct LooseFile files[64];
+	int count = 0;
+	mz_uint const members = mz_zip_reader_get_num_files(&zip.zip);
+	for (mz_uint i = 0; i < members && count < 64; i++) {
+		mz_zip_archive_file_stat st;
+		unsigned number = 0;
+		if (!mz_zip_reader_file_stat(&zip.zip, i, &st) || st.m_is_directory || !st.m_uncomp_size || st.m_uncomp_size > 0x8000000) {
+			continue;
+		}
+		char const part = filePart(st.m_filename, &number);
+		if (part) {
+			files[count++] = (struct LooseFile) {part, number, (int) i, (uint32_t) st.m_uncomp_size};
+		}
+	}
+	qsort(files, (size_t) count, sizeof(files[0]), byPart);
+	uint32_t total[128] = {0};
+	int cFiles = 0;
+	for (int i = 0; i < count; i++) {
+		total[(unsigned char) files[i].part] += files[i].size;
+		cFiles += files[i].part == 'c';
+	}
+	if (!total['p'] || !total['m'] || !total['c'] || cFiles % 2) {
+		neoZipClose(&zip);
+		return fail(g, "its files aren't a Neo Geo cartridge's (by their names: P, M and pairs of C ROMs, with S and V)");
+	}
+	static const struct {
+		char part;
+		int region;
+		uint32_t extra;
+	} parts[] = {{'p', NEO_R_P, 0}, {'s', NEO_R_S, 0}, {'m', NEO_R_M, 0x10000}, {'v', NEO_R_V1, 0}, {'c', NEO_R_C, 0}};
+	for (size_t k = 0; k < sizeof(parts) / sizeof(parts[0]); k++) {
+		uint32_t const size = total[(unsigned char) parts[k].part] ? total[(unsigned char) parts[k].part] : 0x20000;  // no S ROM: an empty one
+		struct NeoRegionData* r = &g->region[parts[k].region];
+		r->data = calloc(1, size + parts[k].extra);
+		r->size = size + parts[k].extra;
+		if (!r->data) {
+			neoZipClose(&zip);
+			return fail(g, "out of memory");
+		}
+	}
+	uint32_t at[128] = {0};
+	int cTaken = 0;
+	for (int i = 0; i < count; i++) {
+		struct LooseFile const* f = &files[i];
+		uint8_t* data = neoZipExtract(&zip, f->index, f->size);
+		if (!data) {
+			neoZipClose(&zip);
+			return fail(g, "a file in the zip couldn't be unpacked");
+		}
+		unsigned char const part = (unsigned char) f->part;
+		if (part == 'c') {
+			// The C ROMs in pairs (C1 and C2, C3 and C4...): a pair's first file on the even bytes, its
+			// second on the odd ones.
+			bool const second = cTaken % 2;
+			if (second && f->size != files[i - 1].size) {
+				free(data);
+				neoZipClose(&zip);
+				return fail(g, "a pair of its C ROMs aren't the same size");
+			}
+			struct NeoRegionData* r = &g->region[NEO_R_C];
+			for (uint32_t j = 0; j < f->size && at['c'] + 2 * j + second < r->size; j++) {
+				r->data[at['c'] + 2 * j + second] = data[j];
+			}
+			if (second) {
+				at['c'] += 2 * f->size;
+			}
+			cTaken++;
+		} else {
+			int const region = part == 'p' ? NEO_R_P : part == 's' ? NEO_R_S : part == 'm' ? NEO_R_M : NEO_R_V1;
+			struct NeoRegionData* r = &g->region[region];
+			if (at[part] + f->size <= r->size) {
+				memcpy(r->data + at[part], data, f->size);
+			}
+			if (part == 'p') {
+				for (uint32_t j = at[part]; j + 1 < at[part] + f->size && j + 1 < r->size; j += 2) {
+					uint8_t const t = r->data[j];
+					r->data[j] = r->data[j + 1];
+					r->data[j + 1] = t;
+				}
+			}
+			at[part] += f->size;
+		}
+		free(data);
+	}
+	neoZipClose(&zip);
+	// The M ROM's first 64 KB again after itself.
+	struct NeoRegionData* m = &g->region[NEO_R_M];
+	memmove(m->data + 0x10000, m->data, m->size - 0x10000);
+	wordsToHost(&g->region[NEO_R_P]);
+	char problem[256];
+	if (!neoCartPrepare(g, problem, sizeof(problem))) {
+		return fail(g, problem);
+	}
+	return true;
+}
+
+// Whether a cartridge loaded by its files' names has the regions the set's table makes, each its size:
+// the same cartridge in another version, not a set with files missing.
+static bool sameShape(const struct NeoGame* g, const struct NeoSet* set) {
+	static const int regions[] = {NEO_R_P, NEO_R_S, NEO_R_M, NEO_R_V1, NEO_R_C};
+	for (size_t k = 0; k < sizeof(regions) / sizeof(regions[0]); k++) {
+		uint32_t listed = 0;
+		for (unsigned i = 0; i < set->count; i++) {
+			const struct NeoStep* const t = &neoSteps[set->first + i];
+			if (t->op == NEO_STEP_REGION && t->region == regions[k]) {
+				listed = t->length;
+			}
+		}
+		if (listed != g->region[regions[k]].size) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool neoGameLoad(struct NeoGame* g, const char* path) {
+	if (loadListed(g, path)) {
+		return true;
+	}
+	// A set arqNEO doesn't know, or a plain cartridge's whose files aren't MAME's (another version of a
+	// home-made one): its files by their names. A set with a board of its own isn't tried so.
+	const struct NeoSet* const set = neoSetByName(path);
+	if (set && set->cart != NEO_CART_ROM) {
+		return false;
+	}
+	char listed[sizeof(g->problem)];
+	memcpy(listed, g->problem, sizeof(listed));
+	if (loadLoose(g, path) && (!set || sameShape(g, set))) {
+		g->set = set;
+		snprintf(g->problem, sizeof(g->problem), "%s: loaded by its files' names as a plain cartridge",
+			set ? "its files aren't the ones MAME 0.289 lists for the set" : "not one of MAME 0.289's sets");
+		return true;
+	}
+	if (set) {
+		neoGameFree(g);
+		g->set = set;
+		g->cart = set->cart;
+		memcpy(g->problem, listed, sizeof(listed));
+	} else {
+		char why[sizeof(g->problem)];
+		memcpy(why, g->problem, sizeof(why));
+		snprintf(g->problem, sizeof(g->problem), "this zip's name isn't one of the Neo Geo sets arqNEO knows (MAME 0.289's), and %.400s",
+			why);
+	}
+	return false;
 }
