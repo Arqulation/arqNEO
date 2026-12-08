@@ -57,6 +57,9 @@ uint8_t* neoWritePage[256];
 static uint8_t vectorPage[0x10000];   // the program's first 64 KB with the BIOS's vectors over its first 128 bytes
 static uint8_t programPage[0x10000];  // the program's first 64 KB (with what a cartridge's chips put over it)
 static bool loaded;
+bool neoMameTiming;
+unsigned neoWatchdogResets;
+static uint64_t frameFrom;  // where the frame being run started (neoRunFrame)
 
 // The slots: the games in slots 1 on (slot 0's is neoGame), each slot's part of neoRoms, the state of
 // each slot's chips that isn't in `neo` (cartio's, while it's parked) and how many slots the board has.
@@ -228,22 +231,70 @@ static void resetSlots(bool power) {
 
 // Events
 
+// Lines in order: 0 to 263 round, and after a restart 264 to 519 (the LSPC's counts 0x000-0x0ff) into 0.
+static unsigned linesOn(unsigned line, uint64_t n) {
+	if (line >= NEO_RESTART_LINE) {
+		if (n < (uint64_t) (NEO_RESTART_END - line)) {
+			return line + (unsigned) n;
+		}
+		n -= NEO_RESTART_END - line;
+		line = 0;
+	}
+	return (unsigned) ((line + n) % NEO_LINES);
+}
+
+// The LSPC's count of lines on a line: 0x100-0x1ff, then 0xf8-0xff; after a restart 0x000-0x0ff.
+static unsigned rasterOf(unsigned line) {
+	return line >= NEO_RESTART_LINE ? line - NEO_RESTART_LINE : line < 0x100 ? line + 0x100 : line - 0x100 + 0xf8;
+}
+
+// The count at `clock` (the 68000's time, at most a few hundred clocks past the line's start that's
+// been dealt with): it changes NEO_RASTER_CHANGE_AT into a line, at the pixel counter's 0x100, as the
+// vertical blank's edges do (the MiSTer core's netlist); MAME's at the line's start.
+unsigned neoRaster(uint64_t clock) {
+	uint64_t const into = neoMameTiming ? 0 : NEO_RASTER_CHANGE_AT;
+	if (clock < neo.lineStart + into) {
+		return rasterOf(neo.lineBefore);
+	}
+	return rasterOf(linesOn(neo.line, (clock - into - neo.lineStart) / NEO_LINE));
+}
+
+// The vertical blank starts on line 240 (0x1f0), and after a restart on line 504 (0x0f0) as well.
+static bool vblankLine(unsigned line) {
+	return line == NEO_VBLANK_LINE || line == NEO_RESTART_VBLANK_LINE;
+}
+
 static uint64_t vblankIrqAt(void) {
-	return neo.line == NEO_VBLANK_LINE && !(neo.lineDone & 1) ? neo.lineStart + NEO_VBLANK_IRQ_AT : UINT64_MAX;
+	return vblankLine(neo.line) && !(neo.lineDone & 1) ? neo.lineStart + NEO_VBLANK_IRQ_AT : UINT64_MAX;
 }
 
 static uint64_t timerReloadAt(void) {
-	return neo.line == NEO_VBLANK_LINE && !(neo.lineDone & 2) ? neo.lineStart + NEO_TIMER_RELOAD_AT : UINT64_MAX;
+	return vblankLine(neo.line) && !(neo.lineDone & 2) ? neo.lineStart + NEO_TIMER_RELOAD_AT : UINT64_MAX;
+}
+
+// The auto animation steps as the count of lines' bit 8 rises (0x0ff to 0x100, line 0), the LSPC's
+// netlist has it; MAME steps it at the sync (line 256).
+static uint64_t animationAt(void) {
+	if (neo.lineDone & 4) {
+		return UINT64_MAX;
+	}
+	if (neoMameTiming) {
+		return neo.line == NEO_VSYNC_LINE ? neo.lineStart : UINT64_MAX;
+	}
+	return neo.line == 0 ? neo.lineStart + NEO_RASTER_CHANGE_AT : UINT64_MAX;
 }
 
 static void nextEvent(void) {
 	uint64_t next = neo.lineStart + NEO_LINE;
-	uint64_t const vblank = vblankIrqAt(), reload = timerReloadAt();
+	uint64_t const vblank = vblankIrqAt(), reload = timerReloadAt(), animation = animationAt();
 	if (vblank < next) {
 		next = vblank;
 	}
 	if (reload < next) {
 		next = reload;
+	}
+	if (animation < next) {
+		next = animation;
 	}
 	if (neo.lspc.timerArmed && neo.lspc.timerDeadline < next) {
 		next = neo.lspc.timerDeadline;
@@ -297,20 +348,34 @@ void neoZ80Sync(void) {
 // vertical blank ends (BNKB rising, line 0x110), a kick (a write to 0x300001) sets it to 0, and at 8 it
 // pulls /RESET, which it lets go when the count comes round to 0 again, 8 frames later (the MiSTer core's
 // netlist and the neogeodev wiki). Left alone it resets the board 7 to 8 frames after its last kick, as
-// the kick falls in the frame. The Neo Geo CD's counts only while 0xff016f is 0.
+// the kick falls in the frame. At power the count starts at 8, so /RESET is held for 8 frames then too.
+// The Neo Geo CD's counts only while 0xff016f is 0.
 
-// The first end of a vertical blank after `clock`.
-static uint64_t blankEndAfter(uint64_t clock) {
-	uint64_t at = neo.lineStart + (uint64_t) ((NEO_BLANK_END_LINE - neo.line + NEO_LINES) % NEO_LINES) * NEO_LINE + NEO_BLANK_EDGE_AT;
+// The `n`th end of a vertical blank after `clock` (from 1): line 16 (0x110) each frame, and after a
+// restart line 280 (0x010) first, 256 lines before line 16.
+static uint64_t blankEndAfter(uint64_t clock, unsigned n) {
+	uint64_t start = neo.lineStart;
+	unsigned line = neo.line;
+	if (line >= NEO_RESTART_LINE) {
+		if (line <= NEO_RESTART_BLANK_END_LINE) {
+			uint64_t const at = start + (uint64_t) (NEO_RESTART_BLANK_END_LINE - line) * NEO_LINE + NEO_RASTER_CHANGE_AT;
+			if (at > clock && --n == 0) {
+				return at;
+			}
+		}
+		start += (uint64_t) (NEO_RESTART_END - line) * NEO_LINE;
+		line = 0;
+	}
+	uint64_t at = start + (uint64_t) ((NEO_BLANK_END_LINE - line + NEO_LINES) % NEO_LINES) * NEO_LINE + NEO_RASTER_CHANGE_AT;
 	while (at <= clock) {
 		at += NEO_FRAME;
 	}
-	return at;
+	return at + (uint64_t) (n - 1) * NEO_FRAME;
 }
 
 // Its count at 0 from `clock`: the reset at its eighth step.
 static void watchdogFrom(uint64_t clock) {
-	neo.watchdogDeadline = neoRoms.cd && !neoCd.watchdogOn ? UINT64_MAX : blankEndAfter(clock) + 7 * (uint64_t) NEO_FRAME;
+	neo.watchdogDeadline = neoRoms.cd && !neoCd.watchdogOn ? UINT64_MAX : blankEndAfter(clock, 8);
 }
 
 static void kickWatchdog(void) {
@@ -326,10 +391,10 @@ void neoWatchdogKick(void) {
 
 static void setLatch(unsigned output, unsigned value);
 
-// What the watchdog's /RESET does while it holds it, from `at`: the latch clears, so the BIOS's vectors,
-// fix layer and Z80 program are back; the 68000, the Z80 and the sound chip stop and are reset, the
-// LSPC's mode bits go off, and the cartridge's chips (or the Neo Geo CD's registers) are reset.
-static void reset(uint64_t at) {
+// What /RESET does to the board besides the 68000, from `at`: the latch clears, so the BIOS's vectors,
+// fix layer and Z80 program are back; the Z80 and the sound chip stop and are reset, the LSPC's mode
+// bits go off, and the cartridge's chips (or the Neo Geo CD's registers) are reset.
+static void resetBoard(uint64_t at) {
 	neoZ80Sync();
 	for (unsigned q = 0; q < 8; q++) {
 		setLatch(q, 0);
@@ -344,29 +409,105 @@ static void reset(uint64_t at) {
 		neoCartReset();
 	}
 	neoLspcTimerReset(at);
-	neo68kHalt();
-	neo.resetHeld = 1;
-	neo.watchdogDeadline = at + 8 * (uint64_t) NEO_FRAME;
 }
 
-// And when it lets /RESET go: the 68000 starts from the vectors, the Z80 from 0, the LSPC's counter is
-// cleared, and the LSPC asks for the cold boot interrupt (its flop takes /RESET's rising edge).
+// The watchdog's /RESET, held for 8 frames from `at`: the board reset, and the 68000 stopped.
+static void reset(uint64_t at) {
+	neoWatchdogResets++;
+	resetBoard(at);
+	neo68kHalt();
+	neo.resetHeld = 1;
+	neo.watchdogDeadline = blankEndAfter(at, 8);
+}
+
+// /RESET's rising edge at `at` makes the LSPC's nRESETP, which starts its counters again (the MiSTer
+// core's netlist: videosync.v, lspc2_clk.v): the count of lines at 0, which it never comes to
+// otherwise, and the pixel counter at 0xf8, so the count steps to 1 eight pixels later. The lines
+// 0x000-0x0ff are lines 264-519 here, with their own vertical blank (0x010-0x0ef shown, at the sync,
+// so nothing of them reaches the screen), and after 0x0ff the count goes on at 0x100 as ever. The
+// vertical blank is forced on: if it was off, the vertical blank interrupt comes. The auto animation's
+// count is cleared; its frame count and the timer's reload value aren't. The frame in progress runs
+// on to the first vertical blank, at 0x0f0.
+static void restart(uint64_t at) {
+	unsigned const raster = neoRaster(at);
+	bool const shown = (raster >= 0x110 && raster < 0x1f0) || (raster >= 0x010 && raster < 0x0f0);
+	neo.lineBefore = neo.line;
+	neo.line = NEO_RESTART_LINE;
+	neo.lineStart = at + 8 * NEO_MCLK_PIXEL - NEO_RASTER_CHANGE_AT - NEO_LINE;  // 0x001's start, a line on
+	neo.lineDone = 0;
+	// (Though no later than two frames from the frame's start: the 68000's RESET over and over, sooner
+	// than every 0x0f0 lines, would hold the vertical blank off for good, and the frame with it.)
+	uint64_t const vblank = neo.lineStart + (uint64_t) (NEO_RESTART_VBLANK_LINE - NEO_RESTART_LINE) * NEO_LINE;
+	uint64_t const latest = frameFrom + 2 * (uint64_t) NEO_FRAME;
+	neo.frameEnd = vblank < latest ? vblank : latest > at ? latest : at;
+	neoLspcRestart();
+	if (shown) {
+		neoIrqRaise(NEO_IRQ_VBLANK);
+	}
+}
+
+// And when the watchdog lets /RESET go: the 68000 starts from the vectors, the Z80 from 0, the LSPC's
+// counters start again and its timer's counter is cleared, and the LSPC asks for the cold boot
+// interrupt (its flop takes /RESET's rising edge, as MAME's reset raises it too).
 static void resetEnd(uint64_t at) {
 	neoZ80Sync();
 	neo.resetHeld = 0;
+	if (!neoMameTiming) {
+		restart(at);
+	}
 	neoLspcTimerReset(at);
 	neo68kReset();
 	neoIrqRaise(NEO_IRQ_COLD);
 	watchdogFrom(at);
 }
 
+// The 68000's RESET instruction pulls the same /RESET for 124 of its 128 idle clocks (Charles
+// MacDonald's notes; NEO-B1's output is open collector so that it can, the MiSTer core's comment says):
+// the board is reset as by the watchdog, but not the 68000, which drives the line, nor the watchdog's
+// count. When it lets go the LSPC's counters start again and the cold boot interrupt comes, as after the
+// watchdog. MAME's does nothing.
+void neoResetPulled(unsigned clocks) {
+	uint64_t const end = neo.clock + NEO_MCLK_68K * (uint64_t) clocks;
+	if (neoMameTiming || clocks < 124) {
+		neo.clock = end;
+		return;
+	}
+	if (neo.clock >= neo.nextEvent) {
+		neoEvents();
+	}
+	resetBoard(neo.clock);
+	neo.resetPulled = 1;
+	neo.clock += NEO_MCLK_68K * 124;
+	if (neo.clock >= neo.nextEvent) {
+		neoEvents();  // the lines meanwhile
+	}
+	neoZ80Sync();  // held through it
+	neo.resetPulled = 0;
+	// The watchdog's count goes on, but its steps (the vertical blank's ends) come by the new count of
+	// lines: those it has to go, from the old.
+	uint64_t const deadline = neo.watchdogDeadline;
+	unsigned steps = 8;
+	for (unsigned k = 1; deadline != UINT64_MAX && k <= 8; k++) {
+		if (blankEndAfter(neo.clock, k) >= deadline) {
+			steps = k;
+			break;
+		}
+	}
+	restart(neo.clock);
+	if (deadline != UINT64_MAX) {
+		neo.watchdogDeadline = blankEndAfter(neo.clock, steps);
+	}
+	neoLspcTimerReset(neo.clock);
+	neoIrqRaise(NEO_IRQ_COLD);
+	nextEvent();
+	neo.clock = end;
+}
+
 static void lineStart(void) {
 	neo.lineStart += NEO_LINE;
-	neo.line = (uint16_t) ((neo.line + 1) % NEO_LINES);
+	neo.lineBefore = neo.line;
+	neo.line = (uint16_t) linesOn(neo.line, 1);
 	neo.lineDone = 0;
-	if (neo.line == NEO_VSYNC_LINE) {
-		neoLspcFrameStart();
-	}
 	neoLspcLineStart();
 }
 
@@ -376,6 +517,7 @@ void neoEvents(void) {
 		uint64_t const line = neo.lineStart + NEO_LINE, vblank = vblankIrqAt(), reload = timerReloadAt();
 		uint64_t const timer = neo.lspc.timerArmed ? neo.lspc.timerDeadline : UINT64_MAX;
 		uint64_t const drive = neoRoms.cd ? neoCd.drive.nextTick : UINT64_MAX;
+		uint64_t const animation = animationAt();
 		uint64_t first = line;
 		int which = 0;
 		if (vblank < first) {
@@ -392,6 +534,9 @@ void neoEvents(void) {
 		}
 		if (drive < first) {
 			first = drive, which = 5;
+		}
+		if (animation < first) {
+			first = animation, which = 6;
 		}
 		if (first > neo.clock) {
 			break;
@@ -420,6 +565,10 @@ void neoEvents(void) {
 			break;
 		case 5:
 			neoCdTick();
+			break;
+		case 6:
+			neo.lineDone |= 4;
+			neoLspcAnimationStep();
 			break;
 		}
 	}
@@ -1091,15 +1240,16 @@ void neoPower(void) {
 	memcpy(neo.rtc.time, time, sizeof(time));
 	memset(neoVideo, 0, sizeof(neoVideo));
 	neoAudioCount = 0;
+	neoWatchdogResets = 0;
 	if (!loaded) {
 		return;
 	}
-	// The board starts at the top of the vertical blank (line 240), as MAME's screen does: where the
-	// LSPC's count is at power is anyone's guess, and the same start keeps the two comparable. A frame
-	// ends there, so the first is a whole one.
+	// The LSPC's counters start at the top of the vertical blank (line 240), as MAME's screen does:
+	// where they are at power is anyone's guess, and on a board they start again when /RESET lets go
+	// (restart). A frame ends there, so the first is a whole one.
 	neo.line = NEO_VBLANK_LINE;
+	neo.lineBefore = NEO_VBLANK_LINE - 1;
 	neo.frameEnd = NEO_FRAME;
-	neo.irqPending = NEO_IRQ_COLD;  // at power, not at a reset
 	neo.slots = (uint8_t) boardSlots;
 	neoRtcPower();
 	neoLspcPower();
@@ -1118,30 +1268,68 @@ void neoPower(void) {
 	} else {
 		resetSlots(true);
 	}
-	// The 68000 comes out of reset 44 master clocks in, so that it's where MAME's is: its reset takes
-	// the manual's 40 clocks here, 62 in MAME's. Where it is against the LSPC at power is anyone's
-	// guess on a board, so this costs nothing and keeps the two comparable.
-	neo.clock = 44;
 	neo68kPower();
-	neo68kReset();
-	kickWatchdog();
+	if (neoMameTiming) {
+		// MAME's 68000 comes out of reset at once, with the cold boot interrupt asked for; here 44
+		// master clocks in, where MAME's is (its reset takes the manual's 40 clocks here, 62 in MAME's).
+		neo.clock = 44;
+		neo.irqPending = NEO_IRQ_COLD;
+		neo68kReset();
+		kickWatchdog();
+	} else {
+		// NEO-B1's power-on reset sets the watchdog's count to 8 (the MiSTer core's netlist, the
+		// neogeodev wiki's Reset page), so /RESET is held for 8 frames, to the count's eighth step, and
+		// the 68000 starts there with the LSPC's counters (resetEnd).
+		neo68kHalt();
+		neo.resetHeld = 1;
+		neo.watchdogDeadline = blankEndAfter(0, 8);
+	}
 	neoIrqUpdate();
 	neoLspcLineStart();  // line 240's sprites
 	nextEvent();
+}
+
+// The start of the first line after `after` that a vertical blank starts on (240, or 504 after a
+// restart), from the line that's been dealt with.
+static uint64_t vblankLineAfter(uint64_t after) {
+	uint64_t start = neo.lineStart;
+	unsigned line = neo.line;
+	if (line >= NEO_RESTART_LINE) {
+		if (line <= NEO_RESTART_VBLANK_LINE) {
+			uint64_t const at = start + (uint64_t) (NEO_RESTART_VBLANK_LINE - line) * NEO_LINE;
+			if (at > after) {
+				return at;
+			}
+		}
+		start += (uint64_t) (NEO_RESTART_END - line) * NEO_LINE;
+		line = 0;
+	}
+	uint64_t at = start + (uint64_t) ((NEO_VBLANK_LINE - line + NEO_LINES) % NEO_LINES) * NEO_LINE;
+	while (at <= after) {
+		at += NEO_FRAME;
+	}
+	return at;
 }
 
 void neoRunFrame(void) {
 	if (!loaded) {
 		return;
 	}
-	neo68kRun(neo.frameEnd);
-	if (neo.clock >= neo.nextEvent) {
-		neoEvents();  // the last line drawn
-	}
+	frameFrom = neo.clock;
+	do {
+		neo68kRun();
+		if (neo.clock >= neo.nextEvent) {
+			neoEvents();  // the last line drawn
+		}
+	} while (neo.clock < neo.frameEnd);  // (a restart moves the end on)
 	neoZ80Sync();
 	neoYmFrame(neo.frameEnd);
-	neo.frameEnd += NEO_FRAME;
+	neo.frameEnd = vblankLineAfter(neo.frameEnd);
 	neoPictureFence();  // the picture whole
+}
+
+void neoTimingLikeMame(bool on) {
+	neoMameTiming = on;
 }
 
 void neoSetMode(int mode, bool threads) {
@@ -1151,8 +1339,8 @@ void neoSetMode(int mode, bool threads) {
 // States: the machine up to the board's slots' RAM, the processors and the sound chip's insides, then
 // each slot's chips' own state; or the Neo Geo CD's hardware.
 
-static const char stateTag[8] = "arqNEO3";
-static const char cdStateTag[8] = "arqNCD2";
+static const char stateTag[8] = "arqNEO4";
+static const char cdStateTag[8] = "arqNCD3";
 
 static const char* tag(void) {
 	return neoRoms.cd ? cdStateTag : stateTag;
@@ -1195,8 +1383,10 @@ void neoStateSave(void* data) {
 		neoCartStateSave(chipState[neo.slot]);  // the picked slot's, where the others' wait
 	}
 	for (int slot = 0; slot < boardSlots; slot++) {
-		memcpy(p, chipState[slot], chipStateSize[slot]);
-		p += chipStateSize[slot];
+		if (chipStateSize[slot]) {  // (none without a chip of its own, and memcpy takes no null even for 0)
+			memcpy(p, chipState[slot], chipStateSize[slot]);
+			p += chipStateSize[slot];
+		}
 	}
 	memcpy(p, &neoCd, cdSize());
 }
@@ -1226,8 +1416,10 @@ bool neoStateLoad(const void* data, size_t size) {
 	neoYmStateLoad(p);
 	p += neoYmStateSize();
 	for (int s = 0; s < boardSlots; s++) {
-		memcpy(chipState[s], p, chipStateSize[s]);
-		p += chipStateSize[s];
+		if (chipStateSize[s]) {
+			memcpy(chipState[s], p, chipStateSize[s]);
+			p += chipStateSize[s];
+		}
 	}
 	if (chipStateSize[neo.slot]) {
 		neoCartStateLoad(chipState[neo.slot]);

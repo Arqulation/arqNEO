@@ -6,7 +6,8 @@
 # Runs a set in MAME (as installed) and in neorun for the same time, logging the 68000's I/O writes,
 # the YM2610's writes with the sound commands and replies, and the Z80's memory writes in both, and
 # compares them with tools/mamecmp.py. Both start from blank battery RAM, the calendar at the host's
-# time (run it away from a minute's turn), on the Europe MVS BIOS.
+# time (run it away from a minute's turn), on the Europe MVS BIOS; neorun with -mame, so that the board
+# starts as MAME's does.
 #
 #   tools/mamecmp.sh set seconds sets-folder bios-folder neorun work-folder
 #
@@ -25,7 +26,7 @@ frames=$(python3 -c "print(int($seconds * 24000000 / (1536 * 264)))")
 	mame "$name" -bios euro -rompath "$sets;$bios" -autoboot_script "$here/mamelog.lua" -video none -sound none \
 	-nothrottle -skip_gameinfo -seconds_to_run "$seconds" -nomouse -noreadconfig -cfg_directory . \
 	-nvram_directory . -diff_directory . -snapshot_directory . -homepath . > out.txt 2>&1)
-env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME HOME=/nonexistent "$neorun" -q -system "$bios" -rtc now \
+env -u XDG_CONFIG_HOME -u XDG_DATA_HOME -u XDG_CACHE_HOME HOME=/nonexistent "$neorun" -q -mame -system "$bios" -rtc now \
 	-f "$frames" -iolog "$work/io.log" -ymlog "$work/ym.log" -z80log "$work/z80.log" "$sets/$name.zip" > /dev/null
 status=0
 echo "68000:"; python3 "$here/mamecmp.py" "$work/mame-io.log" "$work/io.log" 0 || status=1

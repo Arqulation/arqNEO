@@ -61,7 +61,16 @@ static inline void iack(void) {
 	}
 }
 
-#define M68K_IDLE(clocks) (neo.clock += NEO_MCLK_68K * (uint64_t) (clocks))
+// Time with nothing on the bus; during the RESET instruction's, the 68000 pulls /RESET (src/neo.c).
+static inline void idle(unsigned clocks) {
+	if (cpu.r.reset) {
+		neoResetPulled(clocks);
+	} else {
+		neo.clock += NEO_MCLK_68K * (uint64_t) clocks;
+	}
+}
+
+#define M68K_IDLE(clocks) idle(clocks)
 #define M68K_WAIT(clocks) (neo.clock += NEO_MCLK_68K * (uint64_t) (clocks))
 #define M68K_READ(upper, lower, address, data) busRead((upper), (lower), (address))
 #define M68K_WRITE(upper, lower, address, data) busWrite((upper), (lower), (address), (data))
@@ -113,10 +122,10 @@ uint16_t neo68kOpenBus(void) {
 	return lastBus;
 }
 
-void neo68kRun(uint64_t until) {
+void neo68kRun(void) {
 	// An address error longjmps back here, its exception due before the next instruction.
 	setjmp(faultJump);
-	while (neo.clock < until) {
+	while (neo.clock < neo.frameEnd) {
 		if (neo.clock >= neo.nextEvent) {
 			neoEvents();
 			continue;
@@ -129,7 +138,7 @@ void neo68kRun(uint64_t until) {
 		}
 		if (cpu.r.stop || cpu.r.halt) {
 			// Stopped until an interrupt, or halted until a reset: nothing happens before the next event.
-			uint64_t const to = neo.nextEvent < until ? neo.nextEvent : until;
+			uint64_t const to = neo.nextEvent < neo.frameEnd ? neo.nextEvent : neo.frameEnd;
 			if (to > neo.clock) {
 				neo.clock = to;
 			}

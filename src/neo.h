@@ -101,7 +101,16 @@ void neoCdSpeed(unsigned times);
 // The loaded board's slots: 1 for a one-slot board (the AES's too), 2, 4 or 6.
 int neoSlots(void);
 void neoUnload(void);
+// For comparisons with MAME (tools/mamecmp.sh): from the next neoPower the board starts as MAME's does,
+// the 68000 running at once with the LSPC's count of lines at 0x1f0, and keeps MAME's ways where they
+// part from the LSPC's netlist: no hold of /RESET at power and no restart of the LSPC's counters when it
+// lets go, the count of lines read as changing at a line's start, the auto animation stepped at the
+// sync, and the 68000's RESET instruction doing nothing. Off by default; kept across neoLoad.
+void neoTimingLikeMame(bool on);
 void neoPower(void);
+// A frame: up to the start of the next vertical blank, so each is a whole picture of 264 lines. When
+// /RESET lets go the LSPC's counters start again, and that frame runs on to their first vertical blank,
+// 240 lines later, and the next is 256 lines.
 void neoRunFrame(void);
 // The controls the loaded game's cabinet has (enum NeoControls): the set's on the MVS; on the AES, whose
 // two ports take joysticks or the mahjong panel, a mahjong set's panel on port 1 and joysticks for the

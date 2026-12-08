@@ -7,14 +7,14 @@
 //   neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n]
 //          [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] [-ppm prefix] [-every n]
 //          [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file]
-//          [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-press keys@from-to]...
+//          [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-mame] [-press keys@from-to]...
 //          game.zip|game.neo|slots.mvs|disc
 //
 // It loads the cartridge as the core does (a set's zip with its parent's beside it, or a .neo file; or a
 // multi-slot board's list of them, src/neo.h's neoLoad) and the BIOS (beside it, or in the system
 // folder), prints the board and each region with its size and CRC-32 (not with -q; the first slot's),
 // runs the frames asked for (none by default) and prints a hash of the last frame's picture and of all
-// the sound. A disc (a .cue, .chd, .iso, .ccd or .m3u, or a zip or .7z holding one) plays on the Neo Geo
+// the sound, and how many times the watchdog reset the board if it did. A disc (a .cue, .chd, .iso, .ccd or .m3u, or a zip or .7z holding one) plays on the Neo Geo
 // CD, from a memory card with nothing on it.
 //
 //   -aes            plays it on the AES
@@ -50,6 +50,8 @@
 //                   previous game buttons.
 //   -dip switches   the MVS's DIP switches on, a bit each (bit 0 switch 1); without it, the cabinet's
 //                   (a mahjong cabinet's switch 3, the four-player board's switch 2)
+//   -mame           starts and runs the board as MAME does where MAME's timing parts from the board's
+//                   (src/neo.h's neoTimingLikeMame), for tools/mamecmp.sh
 //
 // The logs' times are master clocks since power. The Z80's are where it reaches the bus here, a bus
 // cycle's end; MAME's logs (tools/mamelog.lua) put its start, 3 T states sooner for memory and 4 for
@@ -249,7 +251,7 @@ static void writePpm(const char* path) {
 int main(int argc, char** argv) {
 	static const char usage[] = "usage: neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n] [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] "
 		"[-ppm prefix] [-every n] [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file] [-state frame] "
-		"[-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-press keys@from-to]... game.zip|game.neo|slots.mvs|disc\n";
+		"[-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-mame] [-press keys@from-to]... game.zip|game.neo|slots.mvs|disc\n";
 	long frames = 0, every = 0, stateAt = 0;
 	const char* shots = NULL;
 	const char* path = NULL;
@@ -294,6 +296,8 @@ int main(int argc, char** argv) {
 			config.systemFolder = argv[++i];
 		} else if (!strcmp(argv[i], "-q")) {
 			quiet = true;
+		} else if (!strcmp(argv[i], "-mame")) {
+			neoTimingLikeMame(true);
 		} else if (!strcmp(argv[i], "-time")) {
 			timed = true;
 		} else if (!strcmp(argv[i], "-ppm") && i + 1 < argc) {
@@ -456,7 +460,11 @@ int main(int argc, char** argv) {
 		free(state);
 	}
 	if (frames > 0) {
-		printf("%ld frames: picture %08x, sound %08x\n", frames, (uint32_t) mz_crc32(MZ_CRC32_INIT, (const uint8_t*) neoVideo, sizeof(neoVideo)), sound);
+		printf("%ld frames: picture %08x, sound %08x", frames, (uint32_t) mz_crc32(MZ_CRC32_INIT, (const uint8_t*) neoVideo, sizeof(neoVideo)), sound);
+		if (neoWatchdogResets) {
+			printf(", %u watchdog reset%s", neoWatchdogResets, neoWatchdogResets == 1 ? "" : "s");
+		}
+		printf("\n");
 	}
 	neoUnload();
 	return 0;

@@ -164,9 +164,11 @@ static void setAddress(uint16_t data) {
 // every pixel (docs/OPEN-QUESTIONS.md).
 enum { TIMER_OFF, TIMER_COUNTING, TIMER_PARKED };
 
-// The pixel clock's next falling edge after `clock`.
+// The pixel clock's next falling edge after `clock`. Lines start on one, and the clock starts again with
+// the LSPC's counters when /RESET lets go, which the 68000's RESET instruction can do between them.
 static uint64_t nextEdge(uint64_t clock) {
-	return (clock / NEO_MCLK_PIXEL + 1) * NEO_MCLK_PIXEL;
+	uint64_t const phase = neo.lineStart % NEO_MCLK_PIXEL;
+	return (clock - phase) / NEO_MCLK_PIXEL * NEO_MCLK_PIXEL + phase + NEO_MCLK_PIXEL;
 }
 
 // The counter's interrupt `pixels` edges after the edge `edge`, which the 68000 sees half a pixel later.
@@ -215,13 +217,10 @@ void neoLspcTimerDue(void) {
 	}
 }
 
-// REG_LSPCMODE: the line counter (0xf8-0x1ff, 0x100 at line 0), and the auto animation's count.
+// REG_LSPCMODE: the count of lines (0xf8-0x1ff, 0x100 at line 0; 0x000-0x0ff after a restart), and the
+// auto animation's count.
 static uint16_t mode(void) {
-	unsigned const vpos = (unsigned) ((neo.clock / NEO_LINE) % NEO_LINES);
-	unsigned v = vpos + 0x100;
-	if (v >= 0x200) {
-		v -= NEO_LINES;
-	}
+	unsigned const v = neoRaster(neo.clock);
 	return (uint16_t) (v << 7 | (neo.lspc.animationCounter & 7));  // bit 3, PAL, is 0: an NTSC board
 }
 
@@ -326,14 +325,26 @@ void neoPaletteWrite(uint32_t address, uint16_t data, unsigned upper, unsigned l
 	}
 }
 
-// The vertical sync: the auto animation's frame count.
-void neoLspcFrameStart(void) {
+// /RESET let go: the auto animation's count is cleared (its counter's clear is nRESETP in the netlist;
+// the frame count before it isn't).
+void neoLspcRestart(void) {
+	neo.lspc.animationCounter = 0;
+}
+
+// The count of lines past 0x0ff (bit 8 rising): the auto animation's frame count.
+void neoLspcAnimationStep(void) {
 	if (neo.lspc.animationFrames == 0) {
 		neo.lspc.animationFrames = neo.lspc.animationSpeed;
 		neo.lspc.animationCounter++;
 	} else {
 		neo.lspc.animationFrames--;
 	}
+}
+
+// The line sprites are found for: MAME's vpos, the LSPC's count of lines less 0x100 on the picture's
+// lines, which after a restart (264-519, counts 0x000-0x0ff) is the line less 8.
+static inline unsigned spriteLine(unsigned line) {
+	return line >= NEO_RESTART_LINE ? line - 8 : line;
 }
 
 static inline bool onLine(unsigned line, unsigned y, unsigned rows) {
@@ -580,7 +591,7 @@ static void drawFix(struct NeoPainter* p, const struct NeoLine* l, unsigned line
 // A line's start with p: the line before drawn, if it's in the picture, then this one's sprites found.
 void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l) {
 	unsigned const line = l->line;
-	unsigned const drawn = (line + NEO_LINES - 1) % NEO_LINES;
+	unsigned const drawn = line ? line - 1 : NEO_LINES - 1;  // (the lines after a restart, 264 on, aren't)
 	if (drawn >= NEO_FIRST_LINE && drawn < NEO_VBLANK_LINE) {
 		uint32_t* const out = &neoVideo[(drawn - NEO_FIRST_LINE) * NEO_VIDEO_WIDTH];
 		if (l->black) {
@@ -604,7 +615,7 @@ void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l) {
 			}
 		}
 	}
-	findSprites(p, line);
+	findSprites(p, spriteLine(line));
 }
 
 // The start of line neo.line, with video RAM, the colours and the board's switches as they are now:
@@ -619,7 +630,7 @@ void neoLspcLineStart(void) {
 		neoRoms.cd && !neoCd.video, neoRoms.cd && neoCd.hideSprites, neoRoms.cd && neoCd.hideFix,
 	};
 	if (neoPictureLine(&l)) {
-		findSprites(&live, neo.line);
+		findSprites(&live, spriteLine(neo.line));
 	} else {
 		neoLspcLine(&live, &l);
 	}

@@ -12,7 +12,10 @@ Each line is "time what value". It prints where the time between the two moves b
 clock (MAME rounds to the nearest), and the first entry that differs, with two either side; the longer
 log's tail is left out (the two runs end apart). offset is
 what neorun's times are expected to be later by: 0 for the 68000's writes, 18 for the Z80's memory
-writes and 24 for its I/O (neorun logs a bus cycle's end, MAME its start). Exits 1 on a difference.
+writes and 24 for its I/O (neorun logs a bus cycle's end, MAME its start). The watchdog's kicks
+(300001) are compared without their data: any write kicks it, and the byte is whatever the program had
+at hand (the BIOS's is often a read of 0x320001, whose bit 5 MAME's board has clear and a one-slot
+board set). Exits 1 on a difference.
 
 With -sequence the times are left out: what was written where, in order, past the point where MAME's
 coarse step between its processors puts the two out of time; the addresses after it (hex, such as
@@ -51,7 +54,7 @@ def main():
     drift, shown = 0, 0
     for k in range(n):
         a, b = mame[k].split(), ours[k].split()
-        if a[1:] != b[1:]:
+        if a[1:] != b[1:] and not (a[1] == b[1] == "300001"):
             print("entry %d differs: MAME %s, neorun %s" % (k, mame[max(0, k - 2):k + 3], ours[max(0, k - 2):k + 3]))
             return 1
         d = int(b[0]) - int(a[0]) - offset

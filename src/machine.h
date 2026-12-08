@@ -11,7 +11,8 @@
 // Time is counted in master clocks, the 24 MHz crystal's: the 68000 runs at 12 MHz (2 a cycle), the Z80
 // at 4 MHz (6), the YM2610 at 8 MHz (3), the pixels at 6 MHz (4). A line is 1536 of them (384 pixels),
 // a frame 264 lines. Line numbers here are MAME's vpos: 0 is the line the LSPC counts as 0x100, the
-// picture is lines 16 to 239, the vertical blank starts at 240 and the sync at 256.
+// picture is lines 16 to 239, the vertical blank starts at 240 and the sync at 256. Lines 264 to 519 are
+// the LSPC's counts 0x000 to 0x0ff, which it only goes through after /RESET lets go (neo.c's restart).
 
 #ifndef ARQ_NEO_MACHINE_H
 #define ARQ_NEO_MACHINE_H
@@ -37,7 +38,12 @@ enum {
 	NEO_TIMER_RELOAD_AT = 1140, // and that the timer loads, when told to (its interrupt from a load of 0 is
 	                            // seen at 1146, where Charles MacDonald's measurements put it)
 	NEO_BLANK_END_LINE = 16,    // the line the vertical blank ends on (0x110)
-	NEO_BLANK_EDGE_AT = 56,     // master clocks into a line that the blank's edges come (/VBLANK's)
+	NEO_RASTER_CHANGE_AT = 56,  // master clocks into a line that the LSPC's count of lines changes, and
+	                            // with it the vertical blank's edges (BNKB) and the auto animation
+	NEO_RESTART_LINE = 264,     // the line after a restart, the LSPC's count 0x000
+	NEO_RESTART_BLANK_END_LINE = 280,  // its 0x010, where the vertical blank ends
+	NEO_RESTART_VBLANK_LINE = 504,     // its 0x0f0, where the vertical blank starts
+	NEO_RESTART_END = 520,      // after its 0x0ff comes line 0 (0x100)
 };
 
 // The 68000's interrupts that wait to be acknowledged (REG_IRQACK's bits, in its order).
@@ -110,8 +116,10 @@ struct NeoMachine {
 	uint64_t nextEvent;         // the next time something besides the 68000 happens
 	uint64_t z80Clock;
 	uint64_t frameEnd;          // the start of the next vertical blank
-	uint16_t line;              // the line the beam is on (vpos)
-	uint8_t lineDone;           // line 240's events done: bit 0 the vertical blank interrupt, bit 1 the timer reload
+	uint16_t line;              // the line the beam is on (vpos, or 264-519 after a restart)
+	uint16_t lineBefore;        // the one before it
+	uint8_t lineDone;           // the line's events done: bit 0 the vertical blank interrupt, bit 1 the timer
+	                            // reload (lines 240 and 504), bit 2 the auto animation's step (line 0)
 	uint64_t lineStart;
 	// The 68000's side of the board
 	uint8_t ram[0x10000];       // work RAM, 16-bit words in the host's byte order
@@ -123,7 +131,8 @@ struct NeoMachine {
 	uint8_t cardBank;
 	uint8_t outputs;            // REG_POUTPUT: what the controller ports are told
 	uint64_t watchdogDeadline;  // when the watchdog's count gets to 8, or, holding /RESET, when it lets go
-	uint8_t resetHeld;          // the watchdog holding /RESET
+	uint8_t resetHeld;          // the watchdog holding /RESET (at power too)
+	uint8_t resetPulled;        // the 68000's RESET instruction pulling it
 	uint8_t soundCommand, soundReply, soundPending, nmiEnabled, nmiLine, nmiRequest;
 	uint8_t cardInserted;
 	// The Z80's side
@@ -189,6 +198,10 @@ extern uint8_t* neoWritePage[256];
 void neoEvents(void);                       // what's due at neo.clock (neo.clock >= neo.nextEvent)
 void neoScheduleEvent(uint64_t at);         // something new is due then
 void neoWatchdogKick(void);                 // a kick (or the Neo Geo CD's 0xff016f written): its count from 0
+void neoResetPulled(unsigned clocks);       // the 68000's RESET instruction: /RESET pulled, then let go
+unsigned neoRaster(uint64_t clock);         // the LSPC's count of lines then (0x000-0x1ff)
+extern bool neoMameTiming;                  // the board started and run as MAME's is (neoTimingLikeMame)
+extern unsigned neoWatchdogResets;          // the watchdog's resets since power (for neorun; not in a state)
 uint16_t neoBusRead(unsigned upper, unsigned lower, uint32_t address);
 void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data);
 void neoIrqUpdate(void);
@@ -287,7 +300,7 @@ void neoCdMapProgram(void);                 // pages 0x000000-0x1fffff
 void neo68kPower(void);
 void neo68kReset(void);                     // its /RESET: the stack pointer and PC from the vectors
 void neo68kHalt(void);                      // held in reset until neo68kReset
-void neo68kRun(uint64_t until);
+void neo68kRun(void);                       // to neo.frameEnd, which a restart can move
 void neo68kIrq(int level);                  // the level the board asks for (0 for none)
 uint16_t neo68kOpenBus(void);               // the last word on its data bus
 size_t neo68kStateSize(void);
@@ -315,7 +328,8 @@ uint16_t neoPaletteRead(uint32_t address);
 void neoPaletteWrite(uint32_t address, uint16_t data, unsigned upper, unsigned lower);
 void neoLspcRefresh(void);                  // the colours and sprite chains made again (after a state load)
 void neoLspcLineStart(void);                // the line neo.line starts: the last one drawn, this one's sprites found
-void neoLspcFrameStart(void);               // the vertical sync: the auto animation's count
+void neoLspcAnimationStep(void);            // the count of lines past 0x0ff: the auto animation's count
+void neoLspcRestart(void);                  // /RESET let go: the auto animation's count cleared
 void neoLspcTimerReload(uint64_t at);        // the vertical blank's load, when told to
 void neoLspcTimerReset(uint64_t clock);      // at power and the board's reset: the counter cleared, its mode off
 void neoLspcTimerDue(void);

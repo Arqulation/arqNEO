@@ -51,10 +51,16 @@ that's not what was meant.
 `tools/mamecmp.sh` runs a set in MAME and neorun and compares every 68000 I/O write, YM2610 write and
 Z80 memory write. Every set tried is the same to the master clock through the BIOS's start-up (over a
 million 68000 writes, 4.7 seconds), up to the first time the 68000 waits on the Z80's reply: MAME's
-68000 sees the reply up to a time slice late, arqNEO's when it's written. To get there, four things
-arqNEO can't know from the hardware are set as MAME has them:
+68000 sees the reply up to a time slice late, arqNEO's when it's written.
 
-- **Where the screen is at power**: the top of the vertical blank (line 240).
+It runs neorun with `-mame` (src/neo.h's neoTimingLikeMame), which keeps MAME's ways where they part
+from the board's (The board, below): the 68000 starts at once at power with no hold of /RESET, the
+LSPC's counters don't start again when /RESET lets go, its count of lines reads as changing at a line's
+start, the auto animation steps at the sync, and the RESET instruction does nothing. With those, four
+things arqNEO can't know from the hardware are set as MAME has them:
+
+- **Where the screen is at power**: the top of the vertical blank (line 240). (On the board this is
+  the LSPC's state as /RESET lets go, 8 frames on, when its counters start again from known values.)
 - **When the 68000 leaves reset**: 44 master clocks in (its reset takes the manual's 40 clocks here,
   62 in MAME).
 - **The E clock's phase**: the interrupts are autovectored, so their acknowledge waits for the 68000's
@@ -114,22 +120,54 @@ reply when the Z80 writes it, as the board's latch gives it, so the difference i
 
 - **A palette byte write** stores the whole word (the byte on both halves), as MAME does.
 - **The watchdog.** A 4-bit count of frames in NEO-B1, as the MiSTer core's netlist has it: each
-  vertical blank's end (BNKB rising) steps it, a kick (a write to 0x300001, any even-byte-strobe write in
-  0x300000-0x31ffff) clears it, and at 8 it pulls /RESET and holds it until the count comes round to 0,
+  vertical blank's end (BNKB rising) steps it, a kick (a write to 0x300001: any write with the low,
+  odd byte's strobe in 0x300000-0x31ffff) clears it, and at 8 it pulls /RESET and holds it until the
+  count comes round to 0,
   8 frames later. Left alone, the board resets 7 to 8 frames after the last kick (8 frames is the
   3,244,032 master clocks MAME and Charles MacDonald give). While /RESET is held the 68000, the Z80 and
   the YM2610 stop; the latch, the cartridge's chips and the LSPC's mode bits are reset; when it lets go
   the LSPC's counter is cleared and it asks for the cold boot interrupt (its flop takes /RESET's rising
   edge, as MAME's reset raises it too).
-  - At power, the netlist and the wiki's Reset page hold /RESET for 8 frames as well, and the LSPC's
-    video counters restart as /RESET lets go, so the 68000 would start at a known place in the
-    picture. arqNEO doesn't yet: its 68000 starts where MAME's does (Timing against MAME), which keeps
-    the two comparable; the counters' values at the restart are still to be read from the netlist.
+  - 75 of the 280 sets here reset once in their first start (from blank battery RAM), in either
+    timing. Those looked at go 8 frames and a few clocks without a kick there, in a wait timed by the
+    vertical blank, so the processor's speed doesn't move it: the count's eighth step always comes in
+    that, and the board resets once and starts again, and the game goes on without that wait. MAME's
+    watchdog, 3,244,030 clocks from the kick, just misses it.
+  - At power NEO-B1's count starts at 8 (the netlist's preset while the power-on reset is low, and the
+    wiki's Reset page), so /RESET is held for 8 frames then too: the 68000 starts at the count's
+    eighth step, 7.15 frames in here (the first step comes as line 0x110 does, 40 lines after the
+    counters' start). MAME starts it at once (Timing against MAME).
+  - **The LSPC's counters start again** whenever /RESET lets go (its rising edge makes the LSPC's
+    nRESETP pulse, resetp.v): the count of lines at 0x000, which it never comes to otherwise, and the
+    pixel counter at 0xf8 (videosync.v), so the count steps to 0x001 eight pixels on and runs up to
+    0x1ff before it goes on round 0xf8-0x1ff. Those 256 extra lines are at the sync (its output is the
+    count's bit 8 on an NTSC board), so nothing of them is seen, but they have a vertical blank of
+    their own (0x010-0x0ef shown): the watchdog steps at 0x010 (and next at 0x110, 256 lines on rather
+    than a frame), the vertical blank interrupt comes at 0x0f0 and the timer's frame load with it. The blank is forced on as the counters start, so the
+    vertical blank interrupt comes then too if it was off, which it is when the watchdog lets go (at
+    line 0x110). The auto animation's count is cleared (its counter's clear is nRESETP). So the 68000
+    starts at a known place in the picture: its first vertical blank interrupt 240 lines on, the next
+    256 lines after that. A frame here ends as each vertical blank starts, so the frame /RESET lets go
+    in is longer (279 lines from the watchdog) and the next 256 lines. MAME doesn't start the counters
+    again.
+  - **The count of lines** (REG_LSPCMODE's bits 7-15) changes at the pixel counter's 0x100, where the
+    vertical blank's edges come (videosync.v), 56 master clocks into a line here; MAME's changes at
+    the line's start. The auto animation steps as the count's bit 8 rises (0x0ff to 0x100, line 0;
+    autoanim.v), where MAME's steps at the sync (line 256): it only shows in REG_LSPCMODE's low bits
+    read during the sync.
   - On the AES it runs as on the MVS, as in the MiSTer core. MAME has none there; the wiki says NEO-B1
     holds it, with a pull-up on its enable pin that a jumper can ground, and not what an AES does with
     the pin.
-  - The 68000's RESET instruction pulls the same line (Charles MacDonald's notes), which would reset the
-    Z80, the YM2610 and the latch; arqNEO's doesn't, and no game here is known to use it.
+  - The 68000's RESET instruction pulls the same line for 124 of its clocks (Charles MacDonald's notes;
+    NEO-B1's output is open collector so that it can, as the MiSTer core's watchdog.v says, though the
+    core doesn't wire it): the Z80, the YM2610, the latch, the cartridge's chips and the LSPC's mode
+    bits are reset as by the watchdog, the 68000 and the watchdog's count aren't (its steps to go come
+    by the new count of lines), and as it lets go the
+    LSPC's counters start again and the cold boot interrupt comes (its flop takes the line's rising
+    edge). MAME's does nothing. None of the standard BIOSes has the instruction; the Universe BIOS 4.0,
+    the Universe CD BIOS 3.2 and a test BIOS have its opcode somewhere. The instruction over and over
+    keeps the count of lines from ever reaching the vertical blank (or the watchdog's step), so a frame
+    here ends at the vertical blank or two frames after it started, whichever comes first.
 - **The display position timer.** arqNEO follows the LSPC's netlist as the MiSTer core has it (from
   Furrtek's reading of the chip). The counter steps down at each falling edge of the pixel clock; the
   interrupt comes at the edge after it reaches 0, whether a count or a load put it there, and the
