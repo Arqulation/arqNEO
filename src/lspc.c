@@ -62,20 +62,26 @@ static void makeDac(void) {
 	}
 }
 
-static void makePen(unsigned index) {
-	uint16_t const data = neo.lspc.palette[index];
+// A palette entry's two colours, for a painter's pens.
+void neoLspcPen(uint32_t (*to)[0x2000], unsigned index, uint16_t data) {
 	unsigned const dark = data >> 15;
 	unsigned const r = ((data >> 14) & 1) | ((data >> 7) & 0x1e);
 	unsigned const g = ((data >> 13) & 1) | ((data >> 3) & 0x1e);
 	unsigned const b = ((data >> 12) & 1) | ((data << 1) & 0x1e);
-	pens[0][index] = (uint32_t) dac[r][dark] << 16 | (uint32_t) dac[g][dark] << 8 | dac[b][dark];
-	pens[1][index] = (uint32_t) dac[r][dark + 2] << 16 | (uint32_t) dac[g][dark + 2] << 8 | dac[b][dark + 2];
+	to[0][index] = (uint32_t) dac[r][dark] << 16 | (uint32_t) dac[g][dark] << 8 | dac[b][dark];
+	to[1][index] = (uint32_t) dac[r][dark + 2] << 16 | (uint32_t) dac[g][dark + 2] << 8 | dac[b][dark + 2];
 }
 
-void neoPaletteRefresh(void) {
+// The lines drawn here, from the board's own video RAM and colours (or on the picture's thread, from
+// its copies: src/lspcthread.c).
+static struct NeoPainter live = { neo.lspc.vram, pens, .chainsStale = true };
+
+void neoLspcRefresh(void) {
 	for (unsigned i = 0; i < 0x2000; i++) {
-		makePen(i);
+		neoLspcPen(pens, i, neo.lspc.palette[i]);
 	}
+	live.chainsStale = true;
+	neoPictureSync();
 }
 
 void neoLspcPower(void) {
@@ -85,7 +91,7 @@ void neoLspcPower(void) {
 		dacMade = true;
 	}
 	memset(&neo.lspc, 0, sizeof(neo.lspc));
-	neoPaletteRefresh();
+	neoLspcRefresh();
 }
 
 // The C ROMs turned to the renderer's layout, in place. Each 128-byte tile holds 16 rows; a row's
@@ -140,31 +146,50 @@ static void setAddress(uint16_t data) {
 	neo.lspc.vramRead = neo.lspc.vram[neo.lspc.vramAddress];
 }
 
-// The display position counter's next interrupt: (counter + 1) pixels from now.
-static void timerReload(void) {
-	neo.lspc.timerDeadline = neo.clock + (uint64_t) ((uint64_t) neo.lspc.timerCounter + 1) * NEO_MCLK_PIXEL;
-	neo.lspc.timerArmed = 1;
+// The display position counter counts down a pixel at a time, and its interrupt comes as a count takes it
+// to 0. A load (a write to REG_TIMERLOW, or the vertical blank's, when told to) puts the reload value in
+// it at the next pixel, and so does being at 0 when told to reload there: an interrupt every reload
+// value + 1 pixels. At 0 and not reloaded, it goes on down from 0xffffffff, 2^32 pixels round. A reload
+// value of 0 brings no interrupt: loaded with 0, the counter is at 0 without counting to it, and
+// reloading it there keeps it at 0 (parked) until the reload value or the mode changes. The Neo Geo CD
+// has a game that loads 0 and sets its real period a few instructions later, which an interrupt every
+// pixel wouldn't let it reach (docs/OPEN-QUESTIONS.md).
+enum { TIMER_OFF, TIMER_COUNTING, TIMER_PARKED };
+
+static void timerCount(uint64_t from, uint64_t pixels) {
+	neo.lspc.timerArmed = TIMER_COUNTING;
+	neo.lspc.timerDeadline = from + pixels * NEO_MCLK_PIXEL;
 	neoScheduleEvent(neo.lspc.timerDeadline);
+}
+
+// The reload value put in the counter a pixel after `at`.
+static void timerLoad(uint64_t at) {
+	if (neo.lspc.timerCounter) {
+		timerCount(at, (uint64_t) neo.lspc.timerCounter + 1);
+	} else if (neo.lspc.timerControl & 0x80) {
+		neo.lspc.timerArmed = TIMER_PARKED;
+		neo.lspc.timerDeadline = UINT64_MAX;
+	} else {
+		timerCount(at, 1 + ((uint64_t) 1 << 32));
+	}
 }
 
 void neoLspcTimerReload(void) {
 	if (neo.lspc.timerControl & 0x40) {
-		timerReload();
+		timerLoad(neo.clock);
 	}
 }
 
 void neoLspcTimerDue(void) {
+	// From when it came, not from when the board got to it.
 	uint64_t const due = neo.lspc.timerDeadline;
-	neo.lspc.timerArmed = 0;
 	if (neo.lspc.timerControl & 0x10) {
-		neo.irqPending |= NEO_IRQ_TIMER;
-		neoIrqUpdate();
+		neoIrqRaise(NEO_IRQ_TIMER);
 	}
 	if (neo.lspc.timerControl & 0x80) {
-		// Repeating: from when it came, not from when the board got to it.
-		neo.lspc.timerDeadline = due + (uint64_t) ((uint64_t) neo.lspc.timerCounter + 1) * NEO_MCLK_PIXEL;
-		neo.lspc.timerArmed = 1;
-		neoScheduleEvent(neo.lspc.timerDeadline);
+		timerLoad(due);
+	} else {
+		timerCount(due, (uint64_t) 1 << 32);
 	}
 }
 
@@ -207,6 +232,12 @@ void neoLspcWrite(uint32_t address, uint16_t data, unsigned upper, unsigned lowe
 		break;
 	case 1:
 		neo.lspc.vram[neo.lspc.vramAddress] = data;
+		if ((neo.lspc.vramAddress & 0xfe00) == 0x8200) {
+			live.chainsStale = true;  // a sprite's control word
+		}
+		if (neoPictureThreaded) {
+			neoPictureVram(neo.lspc.vramAddress, data);
+		}
 		// The address moves on by the modulo; bit 15 stays.
 		setAddress((uint16_t) ((neo.lspc.vramAddress & 0x8000) | ((neo.lspc.vramAddress + neo.lspc.vramModulo) & 0x7fff)));
 		break;
@@ -217,18 +248,28 @@ void neoLspcWrite(uint32_t address, uint16_t data, unsigned upper, unsigned lowe
 		neo.lspc.animationSpeed = (uint8_t) (data >> 8);
 		neo.lspc.animationDisabled = (data >> 3) & 1;
 		neo.lspc.timerControl = (uint8_t) (data & 0xf0);
+		if (neo.lspc.timerArmed == TIMER_PARKED && !(neo.lspc.timerControl & 0x80)) {
+			timerCount(neo.clock, (uint64_t) 1 << 32);  // down from 0
+		}
 		break;
 	case 4:
 		neo.lspc.timerCounter = (neo.lspc.timerCounter & 0x0000ffff) | (uint32_t) data << 16;
+		if (neo.lspc.timerArmed == TIMER_PARKED && neo.lspc.timerCounter) {
+			timerLoad(neo.clock);  // the parked counter's next reload
+		}
 		break;
 	case 5:
 		neo.lspc.timerCounter = (neo.lspc.timerCounter & 0xffff0000) | data;
-		if (neo.lspc.timerControl & 0x20) {
-			timerReload();
+		if ((neo.lspc.timerControl & 0x20) || (neo.lspc.timerArmed == TIMER_PARKED && neo.lspc.timerCounter)) {
+			timerLoad(neo.clock);
 		}
 		break;
 	case 6:
-		// REG_IRQACK: bit 0 the cold boot's, 1 the timer's, 2 the vertical blank's
+		// REG_IRQACK: bit 0 the cold boot's, 1 the timer's, 2 the vertical blank's (on the Neo Geo CD, where
+		// the two share level 3, bit 0 or 1 either)
+		if (neoRoms.cd && (data & 3)) {
+			data |= 3;
+		}
 		neo.irqPending &= (uint8_t) ~(data & 7);
 		neoIrqUpdate();
 		break;
@@ -247,7 +288,10 @@ void neoPaletteWrite(uint32_t address, uint16_t data, unsigned upper, unsigned l
 	(void) upper, (void) lower;
 	unsigned const index = ((neo.latch & NEO_LATCH_PALETTE_BANK) ? 0x1000 : 0) | ((address >> 1) & 0xfff);
 	neo.lspc.palette[index] = data;
-	makePen(index);
+	neoLspcPen(pens, index, data);
+	if (neoPictureThreaded) {
+		neoPicturePalette(index, data);
+	}
 }
 
 // The vertical sync: the auto animation's frame count.
@@ -264,23 +308,48 @@ static inline bool onLine(unsigned line, unsigned y, unsigned rows) {
 	return rows == 0 || rows >= 0x20 || ((line - y) & 0x1ff) < rows * 16;
 }
 
+// The sprites in order as chains: each sprite whose control word isn't chained (bit 6) starts one, with
+// its position and height, and those after it that are chained join it. Every sprite of a chain is on
+// the same lines, so a line's list is the chains that are on it, a sprite at a time. Chains of no rows
+// (on no line) are left out. Made again when a control word is written.
+static void makeChains(struct NeoPainter* p) {
+	p->chainCount = 0;
+	struct NeoChain* c = NULL;
+	unsigned y = 0, rows = 0;
+	for (unsigned n = 0; n < SPRITES; n++) {
+		uint16_t const control = p->vram[0x8200 | n];
+		if (!(control & 0x40) || n == 0) {
+			if (!(control & 0x40)) {
+				y = 0x200 - (control >> 7);
+				rows = control & 0x3f;
+			}
+			c = rows ? &p->chains[p->chainCount++] : NULL;
+			if (c) {
+				*c = (struct NeoChain) { (uint16_t) n, 0, (uint16_t) y, (uint16_t) rows };
+			}
+		}
+		if (c) {
+			c->count++;
+		}
+	}
+	p->chainsStale = false;
+}
+
 // The sprites on a line, found at its start into the list for its parity (0x8600 even, 0x8680 odd):
 // up to 96, the rest of the list 0.
-static void findSprites(unsigned line) {
-	uint16_t* list = &neo.lspc.vram[(line & 1) ? 0x8680 : 0x8600];
-	unsigned y = 0, rows = 0, found = 0;
-	for (unsigned n = 0; n < SPRITES; n++) {
-		uint16_t const control = neo.lspc.vram[0x8200 | n];
-		if (!(control & 0x40)) {
-			y = 0x200 - (control >> 7);
-			rows = control & 0x3f;
-		}
-		if (rows == 0 || !onLine(line, y, rows)) {
+static void findSprites(struct NeoPainter* p, unsigned line) {
+	if (p->chainsStale) {
+		makeChains(p);
+	}
+	uint16_t* list = &p->vram[(line & 1) ? 0x8680 : 0x8600];
+	unsigned found = 0;
+	for (unsigned k = 0; k < p->chainCount && found < SPRITES_PER_LINE; k++) {
+		struct NeoChain const c = p->chains[k];
+		if (!onLine(line, c.y, c.rows)) {
 			continue;
 		}
-		list[found++] = (uint16_t) n;
-		if (found == SPRITES_PER_LINE) {
-			break;
+		for (unsigned n = c.first; n < c.first + c.count && found < SPRITES_PER_LINE; n++) {
+			list[found++] = (uint16_t) n;
 		}
 	}
 	// The list's rest, and the word after it, cleared.
@@ -293,20 +362,29 @@ static const uint16_t shrinkX[16] = {
 	0x0080, 0x0880, 0x0888, 0x2888, 0x288a, 0x2a8a, 0x2aaa, 0xaaaa, 0xaaea, 0xbaea, 0xbaeb, 0xbbeb, 0xbbef, 0xfbef, 0xfbff, 0xffff,
 };
 
-// A line's palette indices (palette << 4 | colour) by the sprites' x: 0 is the picture's first pixel,
-// 320 on are off its right side.
-static uint16_t lineBuffer[0x200];
-
-static inline unsigned spritePixel(const uint8_t* sprites, uint32_t mask, uint32_t address) {
-	address &= mask;
-	return (sprites[address >> 1] >> ((address & 1) << 2)) & 15;
+// A row of a tile's 16 pixels, pixel k in bits 4k-4k+3 (a row is 8 bytes in order, low nibble first; the
+// mask is a power of two of at least a row, so a row never wraps).
+static inline uint64_t spriteRow(const uint8_t* sprites, uint32_t mask, uint32_t address) {
+	uint64_t row;
+	memcpy(&row, sprites + ((address & mask) >> 1), sizeof(row));
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+	row = __builtin_bswap64(row);
+#endif
+	return row;
 }
 
-static void drawSprites(unsigned line) {
-	const uint16_t* const vram = neo.lspc.vram;
+// A row's pixels in the other order (flipped horizontally).
+static inline uint64_t mirrorRow(uint64_t row) {
+	row = __builtin_bswap64(row);
+	return (row >> 4 & 0x0f0f0f0f0f0f0f0full) | (row & 0x0f0f0f0f0f0f0f0full) << 4;
+}
+
+static void drawSprites(struct NeoPainter* p, const struct NeoLine* l, unsigned line) {
+	const uint16_t* const vram = p->vram;
+	uint16_t* const lineBuffer = p->lineBuffer;
 	const uint16_t* const list = &vram[(line & 1) ? 0x8680 : 0x8600];
-	const uint8_t* const sprites = neoRoms.sprites;
-	uint32_t const mask = neoRoms.spriteMask;
+	const uint8_t* const sprites = l->sprites;
+	uint32_t const mask = l->spriteMask;
 	// The chip goes through all 96 entries; the ones left 0 draw sprite 0 again, which puts the same
 	// pixels in the same place unless sprite 0 is chained. So past the last entry that isn't 0 one more
 	// does the same, unless it's chained.
@@ -355,7 +433,7 @@ static void drawSprites(unsigned line) {
 				invert = !invert;
 			}
 		}
-		uint8_t const rowAndTile = neoRoms.zoom ? neoRoms.zoom[(zoomY << 8) | zoomLine] : 0;
+		uint8_t const rowAndTile = l->zoom ? l->zoom[(zoomY << 8) | zoomLine] : 0;
 		unsigned row = rowAndTile & 15, tile = rowAndTile >> 4;
 		if (invert) {
 			row ^= 15;
@@ -364,11 +442,11 @@ static void drawSprites(unsigned line) {
 		unsigned const at = (n << 6) | (tile << 1);
 		uint16_t const attr = vram[at + 1];
 		uint32_t code = ((uint32_t) (attr << 12) & 0xf0000) | vram[at];
-		if (!neo.lspc.animationDisabled) {
+		if (!l->animationDisabled) {
 			if (attr & 8) {
-				code = (code & ~7u) | (neo.lspc.animationCounter & 7);
+				code = (code & ~7u) | (l->animationCounter & 7);
 			} else if (attr & 4) {
-				code = (code & ~3u) | (neo.lspc.animationCounter & 3);
+				code = (code & ~3u) | (l->animationCounter & 3);
 			}
 		}
 		if (attr & 2) {
@@ -377,35 +455,42 @@ static void drawSprites(unsigned line) {
 		if (!sprites) {
 			continue;
 		}
-		uint32_t address = code << 8 | row << 4;
-		int step = 1;
+		uint64_t pixels = spriteRow(sprites, mask, code << 8 | row << 4);
+		if (!pixels) {
+			continue;  // a clear row
+		}
 		if (attr & 1) {
-			address += 15;  // flipped horizontally
-			step = -1;
+			pixels = mirrorRow(pixels);  // flipped horizontally
 		}
 		uint16_t const palette = (uint16_t) ((attr >> 8) << 4);
+		if (zoomX == 15) {
+			// All 16 pixels: each one that isn't clear, found by its bits.
+			while (pixels) {
+				unsigned const k = (unsigned) __builtin_ctzll(pixels) >> 2;
+				lineBuffer[(x + k) & 0x1ff] = palette | (uint16_t) ((pixels >> (k << 2)) & 15);
+				pixels &= ~(15ull << (k << 2));
+			}
+			continue;
+		}
 		uint16_t shrink = shrinkX[zoomX];
 		unsigned px = x;
-		for (int k = 0; k < 16 && shrink; k++) {
+		for (; shrink; shrink = (uint16_t) (shrink << 1), pixels >>= 4) {
 			if (shrink & 0x8000) {
 				// Pixels past 0x1ff wrap to the line's start, as a sprite comes in from the left.
-				unsigned const colour = spritePixel(sprites, mask, address);
+				unsigned const colour = pixels & 15;
 				if (colour) {
 					lineBuffer[px & 0x1ff] = palette | (uint16_t) colour;
 				}
 				px++;
 			}
-			shrink = (uint16_t) (shrink << 1);
-			address += (uint32_t) step;
 		}
 	}
 }
 
 // The fix layer's tile banks, on the boards with more than 128 KB of fix tiles: the bank of each row of
 // tiles comes from video RAM the program fills (MAME's two kinds).
-static void fixBanks(unsigned row, int banks[40]) {
-	const uint16_t* const vram = neo.lspc.vram;
-	if (neo.lspc.fixBanks == NEO_FIX_BANKS_ROWS) {
+static void fixBanks(const uint16_t* vram, int kind, unsigned row, int banks[40]) {
+	if (kind == NEO_FIX_BANKS_ROWS) {
 		// A row's bank (0-3, inverted) set by an entry pair in two of the map's columns.
 		int bank = 0, y = 0, k = 0;
 		int rows[34] = {0};
@@ -428,20 +513,20 @@ static void fixBanks(unsigned row, int banks[40]) {
 	}
 }
 
-static void drawFix(unsigned line) {
-	bool const cart = (neo.latch & NEO_LATCH_CART_FIX) || !neoRoms.sfix;
-	const uint8_t* const gfx = cart ? neoRoms.s : neoRoms.sfix;
+static void drawFix(struct NeoPainter* p, const struct NeoLine* l, unsigned line) {
+	bool const cart = (l->latch & NEO_LATCH_CART_FIX) || !l->sfix;
+	const uint8_t* const gfx = cart ? l->s : l->sfix;
 	if (!gfx) {
 		return;
 	}
-	uint32_t const mask = (cart ? neoRoms.sSize : NEO_SFIX_SIZE) - 1;
+	uint32_t const mask = (cart ? l->sSize : NEO_SFIX_SIZE) - 1;
 	int banks[40] = {0};
-	if (cart && mask > 0x1ffff && neo.lspc.fixBanks != NEO_FIX_BANKS_NONE) {
-		fixBanks(line >> 3, banks);
+	if (cart && mask > 0x1ffff && l->fixBanks != NEO_FIX_BANKS_NONE) {
+		fixBanks(p->vram, l->fixBanks, line >> 3, banks);
 	}
-	const uint16_t* map = &neo.lspc.vram[0x7000 | (line >> 3)];
+	const uint16_t* map = &p->vram[0x7000 | (line >> 3)];
 	static const uint8_t columns[4] = {0x10, 0x18, 0x00, 0x08};
-	uint16_t* out = lineBuffer;
+	uint16_t* out = p->lineBuffer;
 	for (int c = 0; c < 40; c++, map += 0x20) {
 		uint16_t const entry = *map;
 		unsigned const code = (entry & 0x0fffu) + 0x1000u * (unsigned) banks[c];
@@ -460,23 +545,50 @@ static void drawFix(unsigned line) {
 	}
 }
 
-// The start of line neo.line: the line before drawn, if it's in the picture, then this one's sprites found.
-void neoLspcLineStart(void) {
-	unsigned const line = neo.line;
+// A line's start with p: the line before drawn, if it's in the picture, then this one's sprites found.
+void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l) {
+	unsigned const line = l->line;
 	unsigned const drawn = (line + NEO_LINES - 1) % NEO_LINES;
 	if (drawn >= NEO_FIRST_LINE && drawn < NEO_VBLANK_LINE) {
-		uint16_t const background = 0xfff;
-		for (unsigned i = 0; i < 0x200; i++) {
-			lineBuffer[i] = background;
-		}
-		drawSprites(drawn);
-		drawFix(drawn);
-		unsigned const bank = (neo.latch & NEO_LATCH_PALETTE_BANK) ? 0x1000 : 0;
-		const uint32_t* const pen = pens[neo.latch & NEO_LATCH_SHADOW ? 1 : 0] + bank;
 		uint32_t* const out = &neoVideo[(drawn - NEO_FIRST_LINE) * NEO_VIDEO_WIDTH];
-		for (unsigned x = 0; x < NEO_VIDEO_WIDTH; x++) {
-			out[x] = pen[lineBuffer[x]];
+		if (l->black) {
+			memset(out, 0, NEO_VIDEO_WIDTH * sizeof(out[0]));
+		} else {
+			// (Only the picture's 320 are filled: sprites' pixels past it are never shown.)
+			uint16_t const background = 0xfff;
+			for (unsigned i = 0; i < NEO_VIDEO_WIDTH; i++) {
+				p->lineBuffer[i] = background;
+			}
+			if (!l->hideSprites) {
+				drawSprites(p, l, drawn);
+			}
+			if (!l->hideFix) {
+				drawFix(p, l, drawn);
+			}
+			unsigned const bank = (l->latch & NEO_LATCH_PALETTE_BANK) ? 0x1000 : 0;
+			const uint32_t* const pen = p->pens[l->latch & NEO_LATCH_SHADOW ? 1 : 0] + bank;
+			for (unsigned x = 0; x < NEO_VIDEO_WIDTH; x++) {
+				out[x] = pen[p->lineBuffer[x]];
+			}
 		}
 	}
-	findSprites(line);
+	findSprites(p, line);
+}
+
+// The start of line neo.line, with video RAM, the colours and the board's switches as they are now:
+// drawn here, or given to the picture's thread (which finds the sprites on its copy of video RAM, as
+// they're found here into the board's).
+void neoLspcLineStart(void) {
+	struct NeoLine const l = {
+		neoRoms.sprites, neoRoms.zoom, neoRoms.s, neoRoms.sfix, neoRoms.spriteMask, neoRoms.sSize, neo.line, neo.latch,
+		neo.lspc.animationCounter, neo.lspc.animationDisabled, neo.lspc.fixBanks,
+		// The Neo Geo CD's own switches: its picture off (black) while 0xff0119 is 0, as at reset, and its
+		// sprites or fix layer hidden.
+		neoRoms.cd && !neoCd.video, neoRoms.cd && neoCd.hideSprites, neoRoms.cd && neoCd.hideFix,
+	};
+	if (neoPictureLine(&l)) {
+		findSprites(&live, neo.line);
+	} else {
+		neoLspcLine(&live, &l);
+	}
 }

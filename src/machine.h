@@ -41,8 +41,8 @@ enum {
 // The 68000's interrupts that wait to be acknowledged (REG_IRQACK's bits, in its order).
 enum {
 	NEO_IRQ_COLD = 1 << 0,    // level 3: the board just powered on
-	NEO_IRQ_TIMER = 1 << 1,   // the display position timer, level 2 (level 1 on the CD)
-	NEO_IRQ_VBLANK = 1 << 2,  // level 1 (level 2 on the CD)
+	NEO_IRQ_TIMER = 1 << 1,   // the display position timer, level 2 (level 3 on the CD)
+	NEO_IRQ_VBLANK = 1 << 2,  // level 1
 };
 
 // The system latch's outputs (an HC259 at 0x3a0000; bit n is output Qn).
@@ -63,9 +63,9 @@ struct NeoLspc {
 	uint16_t vramAddress, vramRead, vramModulo;
 	uint8_t animationSpeed, animationDisabled, animationCounter, animationFrames;
 	uint8_t timerControl;       // REG_LSPCMODE's bits 4-7
-	uint8_t timerArmed;
+	uint8_t timerArmed;         // the counter: off (before its first load), counting, or parked at 0 (src/lspc.c)
 	uint32_t timerCounter;      // the display position counter's reload value
-	uint64_t timerDeadline;     // when it next reaches 0, while armed
+	uint64_t timerDeadline;     // when a count next takes it to 0 (UINT64_MAX while parked)
 	uint8_t fixBanks;           // NEO_FIX_BANKS_*, the board's
 };
 
@@ -165,6 +165,7 @@ struct NeoRoms {
 	const uint8_t* v1; uint32_t v1Size;
 	const uint8_t* v2; uint32_t v2Size;
 	bool aes;
+	bool cd;                                // a Neo Geo CD (then aes too: its ports and video are the AES's)
 };
 extern struct NeoRoms neoRoms;
 
@@ -187,6 +188,7 @@ void neoScheduleEvent(uint64_t at);         // something new is due then
 uint16_t neoBusRead(unsigned upper, unsigned lower, uint32_t address);
 void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data);
 void neoIrqUpdate(void);
+void neoIrqRaise(uint8_t irq);              // NEO_IRQ_* comes
 void neoZ80Sync(void);                      // the Z80 caught up with the 68000
 void neoMapBank(void);                      // the window at 0x200000 made again from neo.bankBase
 void neoSelectBank(uint16_t data);          // the bank switch every board over 1 MB of program has
@@ -206,6 +208,77 @@ void neoCartStateLoad(const uint8_t* data);
 uint16_t neoCartRead(unsigned upper, unsigned lower, uint32_t address, uint16_t open);
 void neoCartWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data);
 
+// The Neo Geo CD's own hardware (src/cd.c), in neoCd while a disc is loaded: what replaces the
+// cartridge (RAM the program, sprites, fix layer, samples and the Z80's program are loaded into), the
+// DMA controller that loads them, the CD controller (an LC8951) and the drive it talks to, nibble by
+// nibble. All of it goes in a save state; the save file is the internal memory card (backup).
+enum {
+	NEO_CD_AUDIO_RING = 4096,   // stereo samples of CD audio between the drive and the mixer (a power of 2)
+};
+struct NeoCd {
+	// The registers at 0xff0000
+	uint8_t area;               // REG_TRANSAREA: what the window at 0xe00000 shows
+	uint8_t spriteBank, pcmBank;
+	uint8_t busSprites, busPcm, busZ80, busFix;  // what the 68000 holds the bus of
+	uint8_t hideSprites, hideFix, video;
+	uint8_t z80Released;        // 0xff0183: the Z80 (and the YM2610) out of reset
+	uint8_t watchdogOn;         // 0xff016f
+	uint8_t irqEnabled;         // 0xff0181
+	uint16_t irqMask1, irqMask2;  // 0xff0002, 0xff0004
+	uint8_t irqFlags;           // 0xff000f: 0x20 the decoder's, 0x10 the drive's, until acknowledged there
+	uint8_t irqSources;         // the two waiting for the 68000 (bit 0 the decoder's, bit 1 the drive's)
+	uint8_t irqTaken;           // NEO_IRQ_* the 68000 has taken since they came (each comes once)
+	uint8_t vblankHeld;         // a vertical blank interrupt that 0xff0004 holds back
+	// The DMA controller
+	uint32_t dmaAddress1, dmaAddress2, dmaCount;
+	uint16_t dmaValue, dmaMode;
+	// The LC8951
+	struct {
+		uint8_t pointer, ifstat, ifctrl, ctrl0, ctrl1, stat[4], head[4], bypassed;
+		uint16_t dbc, dac, wa, pt;
+		uint8_t buffer[0x10000];
+	} cdc;
+	// The drive and its link
+	struct {
+		uint8_t command[5], response[5];
+		uint8_t commandAt, responseAt, strobe;
+		uint8_t status;         // what it's doing (the response's high nibble)
+		uint8_t data, audio;    // reading a data track, playing an audio one
+		uint32_t lba;           // where it is (0: track 1's INDEX 01)
+		uint64_t lastTick, nextTick;  // its sector clock's
+	} drive;
+	// CD audio from the drive for the mixer: 44.1 kHz sample k at audio[k % NEO_CD_AUDIO_RING]; those
+	// before audioCleared are mixed and silenced.
+	uint64_t audioCleared;
+	int16_t audio[NEO_CD_AUDIO_RING * 2];
+	// RAM
+	uint8_t backup[0x2000];     // the internal memory card: the save file
+	uint8_t z80[0x10000];
+	uint8_t fix[0x20000];
+	uint8_t pcm[0x100000];      // both of the YM2610's sample buses
+	uint8_t program[0x200000];  // host-order words
+	uint8_t sprites[0x400000];  // the renderer's layout (src/lspc.c), turned from the 68000's at each write
+};
+extern struct NeoCd neoCd;
+
+// src/cd.c
+extern void (*neoCdTrace)(uint64_t clock, const uint8_t* command, const uint8_t* response);  // tools only:
+                                            // each command the drive takes, and its answer (5 bytes each)
+bool neoCdOpen(const char* path, char* problem, size_t size);  // the disc
+void neoCdClose(void);
+void neoCdConfigure(int model, int region);  // enum NeoCdModel, enum NeoCdRegion
+void neoCdPower(void);                      // at power, after neo's
+void neoCdReset(void);                      // at power and the watchdog's reset, before the 68000's
+void neoCdTick(void);                       // the drive's sector clock
+uint32_t neoCdIack(int level);              // the 68000 takes an interrupt: its vector
+void neoCdIrqRaise(uint8_t irq);            // NEO_IRQ_* comes
+uint16_t neoCdRead(unsigned upper, unsigned lower, uint32_t address, uint16_t open);  // 0x000000-0x2fffff, 0x800000-0xbfffff, 0xd00000 on
+bool neoCdWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data);  // the same; false: not the CD's
+bool neoCdSoundCommand(uint8_t command);    // 0x320000: false if the Z80 can't take it
+void neoCdMixAudio(int16_t* out, unsigned count, uint64_t first);  // CD audio added to the YM2610's samples
+bool neoCdZ80Held(void);
+void neoCdMapProgram(void);                 // pages 0x000000-0x1fffff
+
 // src/cpu68k.c
 void neo68kPower(void);
 void neo68kReset(void);                     // its /RESET: the stack pointer and PC from the vectors
@@ -219,6 +292,7 @@ void neo68kStateLoad(const uint8_t* data);
 // src/cpuz80.c
 void neoZ80Power(void);
 void neoZ80Reset(void);
+void neoZ80CpuReset(void);                  // the processor's reset alone (the Neo Geo CD's)
 void neoZ80Run(uint64_t until);
 void neoZ80Map(void);                       // its memory windows made again
 void neoZ80Command(uint8_t command);        // the 68000's command latched (and the NMI asked for)
@@ -234,11 +308,51 @@ uint16_t neoLspcRead(uint32_t address, unsigned upper, unsigned lower);
 void neoLspcWrite(uint32_t address, uint16_t data, unsigned upper, unsigned lower);
 uint16_t neoPaletteRead(uint32_t address);
 void neoPaletteWrite(uint32_t address, uint16_t data, unsigned upper, unsigned lower);
-void neoPaletteRefresh(void);               // the colours made again (after a state load)
+void neoLspcRefresh(void);                  // the colours and sprite chains made again (after a state load)
 void neoLspcLineStart(void);                // the line neo.line starts: the last one drawn, this one's sprites found
 void neoLspcFrameStart(void);               // the vertical sync: the auto animation's count
 void neoLspcTimerReload(void);
 void neoLspcTimerDue(void);
+
+// What draws lines: video RAM and the colours as its lines see them (the board's own, or the picture
+// thread's copies), the sprites' chains made from video RAM, and a line's palette indices by x (320 on
+// are off the picture's right side).
+struct NeoChain {
+	uint16_t first, count, y, rows;  // its sprites, and where they are
+};
+struct NeoPainter {
+	uint16_t* vram;                  // the sprites each line finds are put in it, as the chip does
+	uint32_t (*pens)[0x2000];        // each palette entry's colour, normal and shadowed
+	bool chainsStale;                // a sprite's control word written since the chains were made
+	unsigned chainCount;
+	struct NeoChain chains[382];
+	uint16_t lineBuffer[0x200];
+};
+// A line's start as drawing sees the board, besides video RAM and the colours.
+struct NeoLine {
+	const uint8_t* sprites;
+	const uint8_t* zoom;
+	const uint8_t* s;
+	const uint8_t* sfix;
+	uint32_t spriteMask, sSize;
+	uint16_t line;                   // the line starting: the one before is drawn
+	uint8_t latch;                   // NEO_LATCH_*
+	uint8_t animationCounter, animationDisabled, fixBanks;
+	bool black, hideSprites, hideFix;  // the Neo Geo CD's switches
+};
+void neoLspcPen(uint32_t (*to)[0x2000], unsigned index, uint16_t data);  // a palette entry's colours
+void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l);  // the line before drawn, this one's sprites found
+
+// src/lspcthread.c: Fast's picture drawn on a thread of its own
+extern bool neoPictureThreaded;             // lines go to the thread
+void neoPictureWanted(bool on);             // whether they may (the thread starts at the next line)
+bool neoPictureLine(const struct NeoLine* l);  // the line given to the thread, or false to draw it here
+void neoPictureVram(uint16_t address, uint16_t data);  // the board's writes, for the thread's copies
+void neoPicturePalette(unsigned index, uint16_t data);
+void neoPictureFence(void);                 // every line given to the thread drawn: before the picture's
+                                            // read, or what lines read (the sprites' and fix tiles' memory) changed
+void neoPictureSync(void);                  // the thread's copies made the board's again (a state loaded, power)
+void neoPictureStop(void);
 
 // src/ym2610.c: the ports, registers and timers
 void neoYmPower(void);

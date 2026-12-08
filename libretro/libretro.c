@@ -3,10 +3,12 @@
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
 // arqNEO as a libretro core: a set's zip (MAME's split sets, with the parent's zip beside a clone's) or
-// a .neo file, with the BIOS zip beside it or in the frontend's system folder.
+// a .neo file, with the BIOS zip beside it or in the frontend's system folder; or a disc (a .cue, .chd,
+// .iso, .ccd or .m3u, or a zip or .7z holding one) on the Neo Geo CD, with its BIOS in the system folder.
 //
-// The save file is the MVS's battery-backed RAM and the memory card together (neoSaveData), which the
-// frontend reads and writes in place. The MVS's calendar starts at the host's local time.
+// The save file is the MVS's battery-backed RAM and the memory card together (neoSaveData), or the Neo
+// Geo CD's internal memory card, which the frontend reads and writes in place. The MVS's calendar starts
+// at the host's local time.
 
 #include "neo.h"
 #include "files.h"
@@ -26,15 +28,30 @@ static retro_input_state_t input_state_cb;
 static retro_log_printf_t log_cb;
 
 static bool loaded;
-static int system_;  // enum NeoSystem, the one loaded
+static int system_;  // enum NeoSystem, the one loaded (the AES for a disc: its controls are the AES's)
+static bool disc;    // a disc loaded
 
 // Options (Arqulators' docs/OPTIONS.md). The BIOS lists are filled from neoBiosFiles, by MAME's names.
 
 static struct retro_core_option_v2_definition optionDefinitions[] = {
+	{ "arq_neo_mode", "Mode", NULL,
+		"Exact and Balanced run the whole board on one thread. Fast draws the picture on a thread of its own "
+		"(Fast Mode Threads), faster on a device with a core to spare. All three give the same pictures and "
+		"sound, frame for frame. Saved states load in any mode.",
+		NULL, "system", { { "fast", "Fast" }, { "balanced", "Balanced" }, { "exact", "Exact" }, { NULL, NULL } }, "fast" },
 	{ "arq_neo_system", "System", NULL,
 		"The arcade board, with coins and its BIOS's settings, or the home console. A disc always plays on the "
 		"Neo Geo CD. Applies on Restart.",
 		NULL, "system", { { "mvs", "MVS (Arcade)" }, { "aes", "AES (Home)" }, { NULL, NULL } }, "mvs" },
+	{ "arq_neo_cd_model", "Neo Geo CD Model", NULL,
+		"The Neo Geo CD a disc plays on, with its BIOS from neocdz.zip or neocd.zip: the CDZ, which reads at "
+		"double speed, the front or top loader, whose BIOS opens its CD player (Start plays the game), or the CDZ "
+		"with the Universe BIOS's CD version. Applies on Restart.",
+		NULL, "system", { { "cdz", "CDZ" }, { "front", "Front Loader" }, { "top", "Top Loader" },
+			{ "universe", "CDZ with Universe BIOS" }, { NULL, NULL } }, "cdz" },
+	{ "arq_neo_cd_region", "Neo Geo CD Region", NULL,
+		"The Neo Geo CD's nationality, which games read for their language and content. Applies on Restart.",
+		NULL, "system", { { "usa", "USA" }, { "japan", "Japan" }, { "europe", "Europe" }, { NULL, NULL } }, "usa" },
 	{ "arq_neo_bios_mvs", "MVS BIOS", NULL,
 		"The arcade board's BIOS, from neogeo.zip: its region, language and menus. Automatic plays Europe's, or "
 		"Japan's for the games with a mahjong panel. Applies on Restart.",
@@ -60,6 +77,14 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_neo_dip_freeze", "Freeze Switch", NULL,
 		"The MVS's DIP switch 8: holds the game still while on.",
 		NULL, "system", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_neo_threads", "Fast Mode Threads", NULL,
+		"Fast mode's picture drawn on a thread of its own, as the device's cores allow. Off keeps it on the "
+		"main thread, for devices whose cores are busy.",
+		NULL, "system_performance", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_cd_speed", "CD Read Speed", NULL,
+		"At 2x the Neo Geo CD's drive reads a game's data twice as fast as the model's own (the CDZ's double "
+		"speed, the others' single), so it loads sooner; CD audio plays as it does.",
+		NULL, "media", { { "1x", "The Model's" }, { "2x", "2x Faster" }, { NULL, NULL } }, "1x" },
 	{ "arq_neo_memory_card", "Memory Card", NULL,
 		"A memory card in the slot, kept in the game's save file. Home games save to it; on the MVS it carries "
 		"a player's progress.",
@@ -68,8 +93,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 };
 
 static struct retro_core_option_v2_category categories[] = {
-	{ "system", "System", "The MVS or the AES, its BIOS, and its DIP switches." },
-	{ "media", "Media and Saves", "The memory card." },
+	{ "system", "System", "The mode, the MVS, the AES or the Neo Geo CD, its BIOS, and the MVS's DIP switches." },
+	{ "system_performance", "System: Performance", "Fast mode's thread." },
+	{ "media", "Media and Saves", "The Neo Geo CD's drive, and the memory card." },
 	{ NULL, NULL, NULL },
 };
 
@@ -98,12 +124,23 @@ static int chosenBios(int system) {
 	return -1;
 }
 
-// Only the options for the system played, or all of them without a game.
+// Only the options for the system played, or all of them without a game (the system's and the Neo Geo
+// CD's).
 static bool showOptions(void) {
 	bool const aes = loaded ? system_ == NEO_SYSTEM_AES : optionIs(environ_cb, "arq_neo_system", "aes");
 	for (const struct retro_core_option_v2_definition* d = optionDefinitions; d->key; d++) {
 		bool show = true;
-		if (!strcmp(d->key, "arq_neo_bios_mvs") || !strcmp(d->key, "arq_neo_free_play") || !strncmp(d->key, "arq_neo_dip_", 12)) {
+		if (!strcmp(d->key, "arq_neo_mode")) {
+			show = true;
+		} else if (!strcmp(d->key, "arq_neo_threads")) {
+			show = optionIs(environ_cb, "arq_neo_mode", "fast");
+		} else if (!strncmp(d->key, "arq_neo_cd_", 11)) {
+			show = !loaded || disc;
+		} else if (!strcmp(d->key, "arq_neo_memory_card")) {
+			show = !loaded || !disc;
+		} else if (loaded && disc) {
+			show = false;  // the cartridge systems'
+		} else if (!strcmp(d->key, "arq_neo_bios_mvs") || !strcmp(d->key, "arq_neo_free_play") || !strncmp(d->key, "arq_neo_dip_", 12)) {
 			show = !aes;
 		} else if (!strcmp(d->key, "arq_neo_bios_aes")) {
 			show = aes;
@@ -176,7 +213,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
 	info->library_name = "arqNEO";
 	info->library_version = ARQ_NEO_VERSION;
-	info->valid_extensions = "zip|neo|mvs";
+	info->valid_extensions = "zip|neo|mvs|cue|chd|iso|ccd|m3u|7z";
 	info->need_fullpath = true;
 	info->block_extract = true;
 }
@@ -223,6 +260,17 @@ void retro_reset(void) {
 	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "D" }, \
 	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" }, \
 	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Coin (MVS) or Select (AES)" },
+#define PLAYER_HOME(p) \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT, "Left" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_UP, "Up" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_DOWN, "Down" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT, "Right" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "A" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "B" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_Y, "C" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_X, "D" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_START, "Start" }, \
+	{ p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_SELECT, "Select" },
 #define CABINET \
 	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Service Coin (MVS)" }, \
 	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Test Button (MVS)" },
@@ -280,6 +328,14 @@ static void setDescriptors(void) {
 		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R, "Next Game" },
 		{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L, "Previous Game" },
 	};
+	// The Neo Geo CD's two pads.
+	static const struct retro_input_descriptor home[] = {
+		PLAYER_HOME(0) PLAYER_HOME(1) { 0, 0, 0, 0, NULL },
+	};
+	if (disc) {
+		environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) home);
+		return;
+	}
 	const struct retro_input_descriptor* list = joysticks;
 	switch (neoControls()) {
 	case NEO_CONTROLS_FOUR_PLAYERS:
@@ -313,7 +369,21 @@ static void setDescriptors(void) {
 	environ_cb(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, (void*) list);
 }
 #undef PLAYER
+#undef PLAYER_HOME
 #undef CABINET
+
+// The drive's speed: the option's number.
+static void setCdSpeed(void) {
+	const char* const value = optionValue(environ_cb, "arq_neo_cd_speed");
+	neoCdSpeed(value ? (unsigned) atoi(value) : 1);
+}
+
+// The mode, and whether Fast's picture has its thread.
+static void setMode(void) {
+	int const mode = optionIs(environ_cb, "arq_neo_mode", "exact") ? NEO_MODE_EXACT
+		: optionIs(environ_cb, "arq_neo_mode", "balanced") ? NEO_MODE_BALANCED : NEO_MODE_FAST;
+	neoSetMode(mode, !optionIs(environ_cb, "arq_neo_threads", "disabled"));
+}
 
 bool retro_load_game(const struct retro_game_info* game) {
 	if (!game || !game->path) {
@@ -325,10 +395,21 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	const char* systemFolder = NULL;
 	environ_cb(RETRO_ENVIRONMENT_GET_SYSTEM_DIRECTORY, &systemFolder);
-	// A multi-slot board's list is an MVS's whatever the option says.
-	int const system = !neoIsSlotList(game->path) && optionIs(environ_cb, "arq_neo_system", "aes") ? NEO_SYSTEM_AES : NEO_SYSTEM_MVS;
-	struct NeoConfig const config = {system, chosenBios(system), systemFolder};
+	// A multi-slot board's list is an MVS's whatever the option says; a disc the Neo Geo CD's.
+	bool const isDisc = neoIsDisc(game->path);
+	int const system = isDisc || (!neoIsSlotList(game->path) && optionIs(environ_cb, "arq_neo_system", "aes")) ? NEO_SYSTEM_AES
+		: NEO_SYSTEM_MVS;
+	const char* const model = optionValue(environ_cb, "arq_neo_cd_model");
+	const char* const region = optionValue(environ_cb, "arq_neo_cd_region");
+	struct NeoConfig const config = {
+		system, chosenBios(system), systemFolder,
+		model && !strcmp(model, "front") ? NEO_CD_FRONT : model && !strcmp(model, "top") ? NEO_CD_TOP : NEO_CD_Z,
+		region && !strcmp(region, "japan") ? NEO_REGION_JAPAN : region && !strcmp(region, "europe") ? NEO_REGION_EUROPE : NEO_REGION_USA,
+		model && !strcmp(model, "universe"),
+	};
 	setClock();
+	setCdSpeed();
+	setMode();
 	char problem[1024];
 	if (!neoLoad(game->path, &config, problem, sizeof(problem))) {
 		arqLoadError(environ_cb, log_cb, "arqNEO", "%s", problem);
@@ -336,10 +417,14 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	loaded = true;
 	system_ = system;
+	disc = isDisc;
 	neoCardInsert(!optionIs(environ_cb, "arq_neo_memory_card", "disabled"));
 	setDescriptors();
 	showOptions();
-	if (log_cb) {
+	if (log_cb && disc) {
+		log_cb(RETRO_LOG_INFO, "arqNEO: a disc on the Neo Geo CD, %s%s%s\n",
+			neoBios.universe ? "the Universe BIOS" : "SNK's BIOS", problem[0] ? "; " : "", problem);
+	} else if (log_cb) {
 		char board[64];
 		log_cb(RETRO_LOG_INFO, "arqNEO: %s%s, %s, BIOS %s%s%s\n", neoCartName(neoGame.cart, board, sizeof(board)),
 			neoGame.set && neoGame.set->parent ? " (a clone)" : "", system == NEO_SYSTEM_AES ? "AES" : "MVS",
@@ -359,7 +444,7 @@ bool retro_load_game_special(unsigned type, const struct retro_game_info* info, 
 }
 
 void retro_unload_game(void) {
-	loaded = false;
+	loaded = disc = false;
 	neoUnload();
 }
 
@@ -493,6 +578,8 @@ static void readInput(void) {
 void retro_run(void) {
 	optionsRefresh(environ_cb);
 	neoCardInsert(!optionIs(environ_cb, "arq_neo_memory_card", "disabled"));
+	setCdSpeed();
+	setMode();
 	input_poll_cb();
 	readInput();
 	neoRunFrame();

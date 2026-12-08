@@ -2,28 +2,41 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// neorun runs a cartridge without a frontend:
+// neorun runs a cartridge or a disc without a frontend:
 //
-//   neorun [-f frames] [-aes] [-bios n] [-system folder] [-q] [-ppm prefix] [-every n] [-shots list] [-wav file]
-//          [-ymlog file] [-iolog file] [-z80log file] [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss]
-//          [-dip switches] [-press keys@from-to]... game.zip|game.neo|slots.mvs
+//   neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n]
+//          [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] [-ppm prefix] [-every n]
+//          [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file]
+//          [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-press keys@from-to]...
+//          game.zip|game.neo|slots.mvs|disc
 //
 // It loads the cartridge as the core does (a set's zip with its parent's beside it, or a .neo file; or a
 // multi-slot board's list of them, src/neo.h's neoLoad) and the BIOS (beside it, or in the system
 // folder), prints the board and each region with its size and CRC-32 (not with -q; the first slot's),
 // runs the frames asked for (none by default) and prints a hash of the last frame's picture and of all
-// the sound.
+// the sound. A disc (a .cue, .chd, .iso, .ccd or .m3u, or a zip or .7z holding one) plays on the Neo Geo
+// CD, from a memory card with nothing on it.
 //
 //   -aes            plays it on the AES
+//   -cd model       the Neo Geo CD's model: the front loader, the top loader, the CDZ (the default) or
+//                   the CDZ with the Universe BIOS
+//   -region r       the Neo Geo CD's nationality: Japan, the USA (the default) or Europe
+//   -cdspeed n      the Neo Geo CD's drive reads data n times faster than its own
+//   -mode m         how the board runs: exact (the default), balanced, fast (the picture on a thread of
+//                   its own) or fast1 (Fast on one thread)
+//   -time           prints how long the frames took and how many that is a second
 //   -bios n         picks the BIOS by its index in neoBiosFiles (src/sets.inc)
 //   -ppm prefix     writes the last frame to prefix.ppm, or with -every n every nth frame, or with
 //                   -shots the frames listed (joined by commas), to prefix-FRAME.ppm
 //   -wav file       writes all the sound to a WAV file at the chip's rate
+//   -hashes file    writes each frame's number and the hashes of its picture and its sound
 //   -ymlog file     logs every write to the YM2610's ports (the master clock, the port and the byte),
 //                   every sound command the 68000 sends (the clock, C and the command) and every reply
 //                   the Z80 sets (R)
 //   -iolog file     logs the 68000's writes to 0x300000-0x3fffff (the clock, the address and the data)
 //   -z80log file    logs the Z80's memory writes (the clock, the address and the byte)
+//   -cdlog file     logs each command the Neo Geo CD's drive takes (the clock, the command's 5 bytes and
+//                   its answer's)
 //   -state n        saves a state after frame n, plays on, then loads it and plays the same frames
 //                   again: their pictures and sound must be the same
 //   -rtc when       sets the calendar: now (the host's local time, as MAME sets its own) or
@@ -187,6 +200,14 @@ static void logIo(uint64_t clock, uint32_t address, uint16_t data, unsigned size
 	fprintf(ioLog, "%llu %06x %04x\n", (unsigned long long) clock, (unsigned) address, size == 2 ? data : (address & 1 ? data & 0xff : data >> 8));
 }
 
+static FILE* cdLog;
+static FILE* hashLog;  // -hashes
+
+static void logCd(uint64_t clock, const uint8_t* command, const uint8_t* response) {
+	fprintf(cdLog, "%llu %02x%02x%02x%02x%02x %02x%02x%02x%02x%02x\n", (unsigned long long) clock, command[0], command[1],
+		command[2], command[3], command[4], response[0], response[1], response[2], response[3], response[4]);
+}
+
 static FILE* z80Log;
 
 static void logZ80(uint64_t clock, uint16_t address, uint8_t data) {
@@ -226,17 +247,18 @@ static void writePpm(const char* path) {
 }
 
 int main(int argc, char** argv) {
-	static const char usage[] = "usage: neorun [-f frames] [-aes] [-bios n] [-system folder] [-q] [-ppm prefix] [-every n] [-shots list] "
-		"[-wav file] [-ymlog file] [-iolog file] [-z80log file] [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-press keys@from-to]... game.zip|game.neo\n";
+	static const char usage[] = "usage: neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n] [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] "
+		"[-ppm prefix] [-every n] [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file] [-state frame] "
+		"[-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-press keys@from-to]... game.zip|game.neo|slots.mvs|disc\n";
 	long frames = 0, every = 0, stateAt = 0;
 	const char* shots = NULL;
 	const char* path = NULL;
 	const char* ppm = NULL;
 	const char* wav = NULL;
-	bool quiet = false;
+	bool quiet = false, timed = false;
 	static struct Press presses[512];
 	int pressCount = 0;
-	struct NeoConfig config = {NEO_SYSTEM_MVS, -1, NULL};
+	struct NeoConfig config = {NEO_SYSTEM_MVS, -1, NULL, NEO_CD_Z, NEO_REGION_USA, false};
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-f") && i + 1 < argc) {
 			frames = strtol(argv[++i], NULL, 0);
@@ -244,10 +266,36 @@ int main(int argc, char** argv) {
 			config.system = NEO_SYSTEM_AES;
 		} else if (!strcmp(argv[i], "-bios") && i + 1 < argc) {
 			config.bios = (int) strtol(argv[++i], NULL, 0);
+		} else if (!strcmp(argv[i], "-cd") && i + 1 < argc) {
+			const char* const model = argv[++i];
+			config.cdUniverse = !strcmp(model, "uni");
+			config.cdModel = !strcmp(model, "front") ? NEO_CD_FRONT : !strcmp(model, "top") ? NEO_CD_TOP : NEO_CD_Z;
+			if (strcmp(model, "front") && strcmp(model, "top") && strcmp(model, "cdz") && strcmp(model, "uni")) {
+				fprintf(stderr, "%s", usage);
+				return 2;
+			}
+		} else if (!strcmp(argv[i], "-region") && i + 1 < argc) {
+			const char* const region = argv[++i];
+			config.cdRegion = !strcmp(region, "jp") ? NEO_REGION_JAPAN : !strcmp(region, "eu") ? NEO_REGION_EUROPE : NEO_REGION_USA;
+			if (strcmp(region, "jp") && strcmp(region, "us") && strcmp(region, "eu")) {
+				fprintf(stderr, "%s", usage);
+				return 2;
+			}
+		} else if (!strcmp(argv[i], "-mode") && i + 1 < argc) {
+			const char* const m = argv[++i];
+			if (strcmp(m, "exact") && strcmp(m, "balanced") && strcmp(m, "fast") && strcmp(m, "fast1")) {
+				fprintf(stderr, "%s", usage);
+				return 2;
+			}
+			neoSetMode(!strcmp(m, "exact") ? NEO_MODE_EXACT : !strcmp(m, "balanced") ? NEO_MODE_BALANCED : NEO_MODE_FAST, strcmp(m, "fast1") != 0);
+		} else if (!strcmp(argv[i], "-cdspeed") && i + 1 < argc) {
+			neoCdSpeed((unsigned) strtoul(argv[++i], NULL, 0));
 		} else if (!strcmp(argv[i], "-system") && i + 1 < argc) {
 			config.systemFolder = argv[++i];
 		} else if (!strcmp(argv[i], "-q")) {
 			quiet = true;
+		} else if (!strcmp(argv[i], "-time")) {
+			timed = true;
 		} else if (!strcmp(argv[i], "-ppm") && i + 1 < argc) {
 			ppm = argv[++i];
 		} else if (!strcmp(argv[i], "-ymlog") && i + 1 < argc) {
@@ -274,6 +322,9 @@ int main(int argc, char** argv) {
 		} else if (!strcmp(argv[i], "-z80log") && i + 1 < argc) {
 			z80Log = fopen(argv[++i], "w");
 			neoZ80WriteTrace = z80Log ? logZ80 : NULL;
+		} else if (!strcmp(argv[i], "-cdlog") && i + 1 < argc) {
+			cdLog = fopen(argv[++i], "w");
+			neoCdTrace = cdLog ? logCd : NULL;
 		} else if (!strcmp(argv[i], "-iolog") && i + 1 < argc) {
 			ioLog = fopen(argv[++i], "w");
 			neoIoTrace = ioLog ? logIo : NULL;
@@ -281,6 +332,8 @@ int main(int argc, char** argv) {
 			stateAt = strtol(argv[++i], NULL, 0);
 		} else if (!strcmp(argv[i], "-wav") && i + 1 < argc) {
 			wav = argv[++i];
+		} else if (!strcmp(argv[i], "-hashes") && i + 1 < argc) {
+			hashLog = fopen(argv[++i], "w");
 		} else if (!strcmp(argv[i], "-every") && i + 1 < argc) {
 			every = strtol(argv[++i], NULL, 0);
 		} else if (!strcmp(argv[i], "-shots") && i + 1 < argc) {
@@ -309,8 +362,14 @@ int main(int argc, char** argv) {
 		return 1;
 	}
 	char board[64];
-	printf("board: %s%s\n", neoCartName(neoGame.cart, board, sizeof(board)), neoGame.set && neoGame.set->parent ? ", a clone" : "");
-	printf("BIOS: %s\n", neoBios.main ? neoBios.main->label : "the set's own");
+	if (neoIsCd()) {
+		printf("board: Neo Geo CD\n");
+		printf("BIOS: %s (crc %08x)\n", neoBios.universe ? "the Universe BIOS's CD version" : "SNK's",
+			(uint32_t) mz_crc32(MZ_CRC32_INIT, neoBios.rom, neoBios.romSize));
+	} else {
+		printf("board: %s%s\n", neoCartName(neoGame.cart, board, sizeof(board)), neoGame.set && neoGame.set->parent ? ", a clone" : "");
+		printf("BIOS: %s\n", neoBios.main ? neoBios.main->label : "the set's own");
+	}
 	if (neoSlots() > 1) {
 		printf("slots: %d\n", neoSlots());
 	}
@@ -340,6 +399,8 @@ int main(int argc, char** argv) {
 	}
 	uint8_t* state = NULL;
 	uint32_t tail = 0;  // the picture and sound after the state's frame, hashed
+	struct timespec started, ended;
+	clock_gettime(CLOCK_MONOTONIC, &started);
 	for (long f = 1; f <= frames; f++) {
 		setInput(presses, pressCount, f);
 		neoRunFrame();
@@ -353,6 +414,10 @@ int main(int argc, char** argv) {
 			}
 		}
 		sound = (uint32_t) mz_crc32(sound, (const uint8_t*) neoAudio, neoAudioCount * 2 * sizeof(int16_t));
+		if (hashLog) {
+			fprintf(hashLog, "%ld %08x %08x\n", f, (uint32_t) mz_crc32(MZ_CRC32_INIT, (const uint8_t*) neoVideo, sizeof(neoVideo)),
+				(uint32_t) mz_crc32(MZ_CRC32_INIT, (const uint8_t*) neoAudio, neoAudioCount * 2 * sizeof(int16_t)));
+		}
 		if (wavFile) {
 			fwrite(neoAudio, 2 * sizeof(int16_t), neoAudioCount, wavFile);  // little-endian hosts
 			wavSamples += (uint32_t) neoAudioCount;
@@ -362,6 +427,11 @@ int main(int argc, char** argv) {
 			snprintf(name, sizeof(name), "%s-%05ld.ppm", ppm, f);
 			writePpm(name);
 		}
+	}
+	clock_gettime(CLOCK_MONOTONIC, &ended);
+	if (timed && frames > 0) {
+		double const seconds = (double) (ended.tv_sec - started.tv_sec) + (double) (ended.tv_nsec - started.tv_nsec) / 1e9;
+		printf("%ld frames in %.3f s: %.1f a second\n", frames, seconds, (double) frames / seconds);
 	}
 	if (ppm && every <= 0 && !shots && frames > 0) {
 		char name[1024];

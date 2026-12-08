@@ -540,6 +540,7 @@ void neoCartWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t dat
 				uint16_t const now = (uint16_t) ((old & ~mask) | (data & mask));
 				memcpy(ram2 + 2 * (word & 0xffff), &now, 2);
 			} else if (word < fixSize) {
+				neoPictureFence();  // the lines given drawn with the tiles as they were
 				fixTiles[word] = (uint8_t) ((data & 0xde) | (data & 0x01) << 5 | (data & 0x20) >> 5);
 			}
 		} else if (address >= 0x2fe000) {

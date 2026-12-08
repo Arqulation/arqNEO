@@ -377,6 +377,9 @@ void neoYmFrame(uint64_t end) {
 	}
 	memcpy(neoAudio, ym.buffer, (size_t) count * 2 * sizeof(int16_t));
 	neoAudioCount = (unsigned) count;
+	if (neoRoms.cd) {
+		neoCdMixAudio(neoAudio, (unsigned) count, ym.bufferFirst);
+	}
 	memmove(ym.buffer, ym.buffer + count * 2, (size_t) (ym.bufferCount - count) * 2 * sizeof(int16_t));
 	ym.bufferCount -= (uint32_t) count;
 	ym.bufferFirst += count;

@@ -2,7 +2,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
-// arqNEO's machine: SNK's Neo Geo, as the MVS arcade board or the AES console (docs/PLAN.md).
+// arqNEO's machine: SNK's Neo Geo, as the MVS arcade board, the AES console or the Neo Geo CD
+// (docs/PLAN.md).
 
 #ifndef ARQ_NEO_H
 #define ARQ_NEO_H
@@ -64,10 +65,18 @@ extern struct NeoBios neoBios;
 
 enum { NEO_SLOTS_MAX = 6 };
 
+// The Neo Geo CD's models: the front loader, the top loader and the CDZ (whose drive reads data at
+// double speed); and the nationality its jumpers give it.
+enum NeoCdModel { NEO_CD_FRONT, NEO_CD_TOP, NEO_CD_Z };
+enum NeoCdRegion { NEO_REGION_JAPAN, NEO_REGION_USA, NEO_REGION_EUROPE };
+
 struct NeoConfig {
-	int system;                // enum NeoSystem
+	int system;                // enum NeoSystem (a disc plays on the Neo Geo CD whatever this is)
 	int bios;                  // an index into neoBiosFiles, -1 for the system's first
 	const char* systemFolder;  // where the BIOS zips are when they aren't beside the game; NULL for none
+	int cdModel;               // enum NeoCdModel
+	int cdRegion;              // enum NeoCdRegion
+	bool cdUniverse;           // the Universe BIOS's CD version, on the CDZ, when it's found
 };
 
 // Loads the cartridge at path (a set's zip, or a .neo file) and the system's BIOS; false with the reason
@@ -81,6 +90,14 @@ struct NeoConfig {
 bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, size_t size);
 // Whether path is a multi-slot list (by its name), for a frontend to pick the MVS before neoLoad.
 bool neoIsSlotList(const char* path);
+// Whether path is a disc (a .cue, .chd, .iso, .ccd or .m3u, or a .zip or .7z holding one), which
+// neoLoad plays on the Neo Geo CD.
+bool neoIsDisc(const char* path);
+// Whether the loaded game is a disc.
+bool neoIsCd(void);
+// The Neo Geo CD's drive reading data this many times faster than its own (1, as at load: the CDZ's
+// double speed, the others' single), CD audio as it is. Kept across neoLoad; not in a save state.
+void neoCdSpeed(unsigned times);
 // The loaded board's slots: 1 for a one-slot board (the AES's too), 2, 4 or 6.
 int neoSlots(void);
 void neoUnload(void);
@@ -97,13 +114,20 @@ uint8_t neoCabinetSwitches(void);
 // What a game keeps: the MVS's battery-backed RAM (64 KB, 16-bit words in the host's byte order), the
 // memory card (2 KB) after it, and on the boards that have it the cartridge's own battery-backed RAM
 // (8 KB, words as the first) after that; on a multi-slot board, 8 KB for each slot in turn up to the
-// last whose cartridge has it. A frontend reads and writes it in place.
+// last whose cartridge has it. The Neo Geo CD's: its internal memory card (8 KB, a byte each). A
+// frontend reads and writes it in place.
 uint8_t* neoSaveData(void);
 size_t neoSaveSize(void);
 // The memory card in its slot, or taken out.
 void neoCardInsert(bool inserted);
 // The MVS's calendar: the time it keeps (the weekday 0 for Sunday). Kept across neoLoad and neoPower.
 void neoClockSet(int year, int month, int day, int weekday, int hour, int minute, int second);
+
+// How the board runs (enum NeoMode). Exact and Balanced run it all on one thread; Fast draws the picture
+// on a thread of its own when threads is true. All three give the same pictures and sound. Kept across
+// neoLoad.
+enum NeoMode { NEO_MODE_EXACT, NEO_MODE_BALANCED, NEO_MODE_FAST };
+void neoSetMode(int mode, bool threads);
 
 size_t neoStateSize(void);
 void neoStateSave(void* data);

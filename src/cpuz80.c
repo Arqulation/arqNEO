@@ -11,7 +11,9 @@
 // before anything the 68000 can see of it (src/neo.c: neoZ80Sync), so it's exact without running in step.
 //
 // Memory: 0x0000-0x7fff the program's first 32 KB; 0x8000 16 KB, 0xc000 8 KB, 0xe000 4 KB and 0xf000
-// 2 KB windows into the M1 ROM; 0xf800 2 KB of RAM.
+// 2 KB windows into the M1 ROM; 0xf800 2 KB of RAM. On the Neo Geo CD, 64 KB of RAM the 68000 loads the
+// program into (src/cd.c), and no windows; there it waits while the 68000 holds it in reset or holds
+// its bus.
 // Ports (A0-A7; A8-A15 give the bank number of a window's read):
 //   0x00 read: the 68000's command (which acknowledges it); write: the command cleared
 //   0x04-0x07 the YM2610
@@ -60,6 +62,12 @@ static void mapProgram(void) {
 }
 
 void neoZ80Map(void) {
+	if (neoRoms.cd) {
+		for (unsigned p = 0; p < 32; p++) {
+			readPage[p] = neoCd.z80 + p * 0x800;
+		}
+		return;
+	}
 	mapProgram();
 	for (int w = 0; w < 4; w++) {
 		mapWindow(w);
@@ -74,7 +82,9 @@ static inline uint8_t read(uint16_t address) {
 void (*neoZ80WriteTrace)(uint64_t clock, uint16_t address, uint8_t data);
 
 static inline void write(uint16_t address, uint8_t data) {
-	if (address >= 0xf800) {
+	if (neoRoms.cd) {
+		neoCd.z80[address] = data;
+	} else if (address >= 0xf800) {
 		neo.z80Ram[address & 0x7ff] = data;
 	}
 	if (neoZ80WriteTrace) {
@@ -105,7 +115,7 @@ static uint8_t in(uint16_t port) {
 	case 0x04: case 0x05: case 0x06: case 0x07:
 		return neoYmRead(port & 3);
 	}
-	if ((port & 0x0c) == 0x08) {
+	if ((port & 0x0c) == 0x08 && !neoRoms.cd) {
 		// 0x08-0x0b, A4-A7 ignored: a window's bank from A8-A15.
 		int const w = port & 3;
 		neo.z80Bank[w] = (uint8_t) (port >> 8);
@@ -167,7 +177,20 @@ void neoZ80Reset(void) {
 	neoZ80Map();
 }
 
+// Its reset alone (the Neo Geo CD's, from the 68000): the processor, and the latches' side of it.
+void neoZ80CpuReset(void) {
+	z80Reset();
+	neo.soundCommand = neo.soundReply = 0;
+	neo.soundPending = neo.nmiEnabled = neo.nmiLine = neo.nmiRequest = 0;
+}
+
 void neoZ80Run(uint64_t until) {
+	if (neoRoms.cd && neoCdZ80Held() && neo.z80Clock < until) {
+		// It waits; the sound chip's timers don't.
+		neo.z80Clock = until;
+		neoYmTimers(until);
+		return;
+	}
 	while (neo.z80Clock < until) {
 		neoYmTimers(neo.z80Clock);
 		if (neo.nmiRequest) {

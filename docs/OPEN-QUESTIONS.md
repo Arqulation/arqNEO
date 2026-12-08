@@ -6,8 +6,9 @@ The choice was "port from scratch, but leverage Geolith". Read here as: arqNEO's
 its own (Arqulators' CPUs, a flat state for save states, MAME's sets), written from the documents; Geolith
 is the first place to look for how the hardware behaves, and where its logic is taken as it is, the file
 names it and `LICENSES/BSD-3-Clause-Geolith.txt` carries its notice. So far that's the sound chip's SSG,
-ADPCM-A and ADPCM-B (`src/ymsound.c`), which follow ymfm's model as Geolith's C port has it. To be
-corrected if that's not what was meant.
+ADPCM-A and ADPCM-B (`src/ymsound.c`), which follow ymfm's model as Geolith's C port has it, and the Neo
+Geo CD's own hardware (`src/cd.c`), which follows Geolith's geo_cd.c and geo_lc8951.c. To be corrected if
+that's not what was meant.
 
 ## Sets and loading
 
@@ -100,3 +101,72 @@ reply when the Z80 writes it, as the board's latch gives it, so the difference i
 
 - **A palette byte write** stores the whole word (the byte on both halves), as MAME does.
 - **The watchdog on the AES.** It runs as on the MVS.
+- **The display position timer at 0.** A count takes the counter to 0 and brings the interrupt, and a
+  load puts the reload value in it at the next pixel: an interrupt every reload value + 1 pixels, as
+  MAME has it and as the neogeodev wiki's example has it (767 for every two lines). The wiki gives 0 as
+  "1 pixel", which an interrupt every pixel would make. arqNEO gives 0 no interrupt instead: loaded
+  with 0, the counter is at 0 without having counted to it, and reloading it there keeps it at 0
+  (parked) until the reload value or the mode changes. Geolith's counter fires at the count that takes
+  it to 0 too, so 0 brings none (though its period is the reload value, not one more). A Neo Geo CD
+  game that ships on disc loads 0 with the timer on and repeating, and sets the real period a few
+  instructions later, in its vertical blank's interrupt. On the CD the timer's level is above the
+  vertical blank's, so an interrupt every pixel would never let it get there: the watchdog would reset
+  the board. A counter
+  at 0 and not reloaded goes on down from 0xffffffff and comes back to 0 after 2^32 pixels (about 12
+  minutes), as a 32-bit down counter does and as Geolith's does; MAME stops it there. Needs a test on
+  the hardware: a load of 0 (and of 1 to 4) with the timer on and repeating.
+
+## Neo Geo CD
+
+The CD's registers, DMA modes, CD controller (LC8951) and drive follow Geolith; MAME's neogeocd.cpp
+was read beside it. Neither source has a recording of the hardware, so where they part, or where
+arqNEO parts from both, it's said here.
+
+- **What a disc image can't do, done as Geolith does it.** The copy protection's file holds data that
+  a pressed disc reads with its errors and a copy reads corrected (the neogeodev wiki's description):
+  an image holds it corrected, so one byte of it is changed as the controller decodes it (once a
+  reset), as the wiki's patch does. A DMA copy of nothing but zeros
+  over the vectors is skipped (a game blanks them before it loads its own, and would take its next
+  interrupt at 0). The CDZ's disc check (command 0x20, 7) answers a pressed disc's 0x02, the drive's
+  protection commands answer with the status alone, and the index on the data track is made from the
+  position, as the drive's subchannel has it. The drive is stopped with the disc in at power, as the
+  CDZ's BIOS waits to see.
+- **Geolith's options left out.** Its patch of the BIOSes' wait loops (STOP in place of busy loops), its
+  limit on the BIOS's DMA lengths (for a game whose bonus stage loads samples with holes in them) and
+  its skipping of frames while a game loads are changes to what the board does; arqNEO has none of
+  them. The CD Read Speed option makes the drive read data twice as fast instead, which the BIOS copes
+  with as it does with a fast drive; at its default the drive is the model's. It stops at twice: at four
+  times the CDZ's speed (600 sectors a second) the BIOS loses sectors, and 11 of the 103 discs tried
+  never get past its logo (at eight times, none of three did); at twice, every one plays.
+- **0xd00000.** Geolith keeps the MVS's battery-backed RAM there on the CD; MAME has nothing, and
+  neither does arqNEO (the CD keeps its saves in its 8 KB internal memory card at 0x800000).
+- **The picture while 0xff0119 is 0.** Geolith stops drawing and leaves the last picture; arqNEO
+  shows black, as the video output is off.
+- **0xff0183, the Z80's reset.** Geolith resets the Z80 at every write of a non-zero value; arqNEO
+  holds it (and the YM2610) in reset while the register is 0 and starts it when it's set, as a reset
+  line does.
+- **A byte read of a word register** (0xff011c, 0xff0004, the CD audio's 0xff0188) gives that byte
+  of the word; Geolith's gives 0. The BIOSes read them as words.
+- **The CD's interrupts.** Vectored, as Geolith has them (vertical blank 26, the timer and the cold
+  boot 25 on level 3, the decoder 21 and the drive 22 on level 2), each taken once by its acknowledge.
+  The acknowledge is a read cycle of 4 clocks, so an interrupt takes 44 (the cartridge boards' wait for
+  the E clock instead).
+- **The watchdog.** On while 0xff016f is 0 (Geolith's): the BIOS writes 1 there before it loads files
+  and 0 after, so it's on while a game runs, which a game's kicks keep quiet. MAME has no watchdog on
+  the CD and takes 0xff016f as the enable of writes to the transfer area. arqNEO follows Geolith, as
+  every disc here runs with it.
+- **CD audio.** The drive puts each sector's samples where its clock is, and the mixer plays them two
+  sectors later, at the YM2610's rate through a 16-tap windowed sinc, added to the YM2610's samples at
+  full scale. Geolith's mixer reads sectors as it needs them, at the output rate. The level against the
+  YM2610 is a guess either way: the board's mix needs a recording.
+- **The nationality.** 0xff011c's bits 8-11: Japan 0xf, the USA 0xe, Europe 0xd (Geolith's, from the
+  top loader's jumpers; it gives Asia Europe's, unsure). The drive's mechanism bit is 0 for all three
+  models, as Geolith has it, though its comment says the front loader's is 1. The lid bit is 1 on the
+  front and top loaders and 0 on the CDZ (Geolith's); the BIOSes didn't change with it in the tests here.
+- **The front and top loaders open their CD player** with a game's disc in, and the game starts with
+  Start there; the CDZ starts the game itself. That's their BIOSes, not a setting.
+- **The BIOS.** Known by what's in it (its first vector, its level 3 vector, the Universe BIOS's name),
+  not its file's name, in either byte order; a copy that isn't one of MAME's dumps (a patched one)
+  plays with a note. The Universe BIOS's CD version starts with its own settings for the CDZ and the
+  region in the memory card (Geolith's), which a save file replaces.
+

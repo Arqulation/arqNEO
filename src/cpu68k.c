@@ -47,13 +47,18 @@ static inline void busWrite(unsigned upper, unsigned lower, uint32_t address, ui
 }
 
 #define m68k cpu
-// Every interrupt on the board is autovectored: its acknowledge is a 6800-style cycle on VPA, which the
-// 68000 times by its E clock (its clock over 10: 6 low, 4 high). It waits for E to fall, then takes a
-// whole E period, so the cycle runs 10 to 19 clocks after the 4 the core idles before it. Where E's
-// edges fall is anyone's guess on a board; here they're where MAME's are (on master clocks 10 mod 20 at
-// this point), which keeps the two in step.
+// Every interrupt on the cartridge boards is autovectored: its acknowledge is a 6800-style cycle on VPA,
+// which the 68000 times by its E clock (its clock over 10: 6 low, 4 high). It waits for E to fall, then
+// takes a whole E period, so the cycle runs 10 to 19 clocks after the 4 the core idles before it. Where
+// E's edges fall is anyone's guess on a board; here they're where MAME's are (on master clocks 10 mod 20
+// at this point), which keeps the two in step. The Neo Geo CD's are vectored: its acknowledge is a read
+// cycle of 4 clocks that brings the vector (src/cd.c gives it, as the interrupt is taken).
 static inline void iack(void) {
-	neo.clock += (30 - neo.clock % 20) % 20 + 10 * NEO_MCLK_68K;
+	if (neoRoms.cd) {
+		neo.clock += 4 * NEO_MCLK_68K;
+	} else {
+		neo.clock += (30 - neo.clock % 20) % 20 + 10 * NEO_MCLK_68K;
+	}
 }
 
 #define M68K_IDLE(clocks) (neo.clock += NEO_MCLK_68K * (uint64_t) (clocks))
@@ -112,7 +117,8 @@ void neo68kRun(uint64_t until) {
 		}
 		// (The board never asks for level 7, whose edge-triggered rule this leaves out.)
 		if (irqLevel > cpu.r.i && !cpu.r.halt) {
-			m68kInterrupt(Vector_Level1 + (uint32_t) irqLevel - 1, (uint32_t) irqLevel);
+			int const level = irqLevel;
+			m68kInterrupt(neoRoms.cd ? neoCdIack(level) : Vector_Level1 + (uint32_t) level - 1, (uint32_t) level);
 			continue;
 		}
 		if (cpu.r.stop || cpu.r.halt) {

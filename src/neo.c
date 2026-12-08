@@ -27,10 +27,14 @@
 //   0xc00000 the BIOS (128 KB, mirrored to 0xcfffff)
 //   0xd00000 64 KB of battery-backed RAM, writable while the latch's Q6 is set [nothing]
 // What no chip answers reads as the last word on the data bus.
+//
+// The Neo Geo CD is an AES whose cartridge is RAM, with its own hardware past 0x800000: src/cd.c has
+// its map and answers those addresses.
 
 #include "decrypt.h"
 #include "machine.h"
 #include "neofile.h"
+#include "zip.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -70,6 +74,10 @@ static const uint8_t* romPage(const uint8_t* rom, uint32_t size, uint32_t at) {
 }
 
 static void mapProgram(void) {
+	if (neoRoms.cd) {
+		neoCdMapProgram();
+		return;
+	}
 	neoReadPage[0x00] = (neo.latch & NEO_LATCH_CART_VECTORS) ? programPage : vectorPage;
 	for (unsigned p = 1; p < 0x10; p++) {
 		neoReadPage[p] = romPage(neoRoms.p, neoRoms.pSize, p << 16);
@@ -101,11 +109,13 @@ static void mapPages(void) {
 	memset(neoReadPage, 0, sizeof(neoReadPage));
 	memset(neoWritePage, 0, sizeof(neoWritePage));
 	mapProgram();
-	for (unsigned p = 0x10; p < 0x20; p++) {
-		neoReadPage[p] = neo.ram;
-		neoWritePage[p] = neo.ram;
+	if (!neoRoms.cd) {
+		for (unsigned p = 0x10; p < 0x20; p++) {
+			neoReadPage[p] = neo.ram;
+			neoWritePage[p] = neo.ram;
+		}
+		neoMapBank();
 	}
-	neoMapBank();
 	for (unsigned p = 0xc0; p < 0xd0; p++) {
 		neoReadPage[p] = romPage(neoRoms.bios, neoRoms.biosSize, (p << 16) & (neoRoms.biosSize - 1));
 	}
@@ -171,7 +181,9 @@ static void unpark(int slot) {
 // The picked slot's memory mapped for both processors.
 static void mapSlot(void) {
 	mapPages();
-	neoCartRestore();
+	if (!neoRoms.cd) {
+		neoCartRestore();
+	}
 	neoZ80Map();
 }
 
@@ -239,6 +251,9 @@ static void nextEvent(void) {
 	if (neo.watchdogDeadline < next) {
 		next = neo.watchdogDeadline;
 	}
+	if (neoRoms.cd && neoCd.drive.nextTick < next) {
+		next = neoCd.drive.nextTick;
+	}
 	neo.nextEvent = next;
 }
 
@@ -248,9 +263,14 @@ void neoScheduleEvent(uint64_t at) {
 	}
 }
 
+// The level the 68000 is asked for. On the Neo Geo CD an interrupt comes once: those the 68000 has
+// taken (neoCd.irqTaken) don't count until they come again, and the CD's own two are on level 2.
 void neoIrqUpdate(void) {
 	int level = 0;
-	if (neo.irqPending & NEO_IRQ_COLD) {
+	if (neoRoms.cd) {
+		uint8_t const lines = neo.irqPending & (uint8_t) ~neoCd.irqTaken;
+		level = (lines & (NEO_IRQ_COLD | NEO_IRQ_TIMER)) ? 3 : neoCd.irqSources ? 2 : (lines & NEO_IRQ_VBLANK) ? 1 : 0;
+	} else if (neo.irqPending & NEO_IRQ_COLD) {
 		level = 3;
 	} else if (neo.irqPending & NEO_IRQ_TIMER) {
 		level = 2;
@@ -260,14 +280,29 @@ void neoIrqUpdate(void) {
 	neo68kIrq(level);
 }
 
+void neoIrqRaise(uint8_t irq) {
+	if (neoRoms.cd) {
+		neoCdIrqRaise(irq);
+		return;
+	}
+	neo.irqPending |= irq;
+	neoIrqUpdate();
+}
+
 void neoZ80Sync(void) {
 	neoZ80Run(neo.clock);
+}
+
+// The watchdog's next deadline from now: the Neo Geo CD's only while 0xff016f turns it on.
+static void kickWatchdog(void) {
+	neo.watchdogDeadline = neoRoms.cd && !neoCd.watchdogOn ? UINT64_MAX : neo.clock + NEO_WATCHDOG;
 }
 
 static void setLatch(unsigned output, unsigned value);
 
 // What the watchdog's /RESET does: the latch clears, so the BIOS's vectors, fix layer and Z80 program
 // are back, and the processors and the sound chip start again. The cold boot interrupt isn't asked for.
+// The Neo Geo CD's registers clear too, and its Z80 waits for the BIOS again.
 static void reset(void) {
 	neoZ80Sync();
 	for (unsigned q = 0; q < 8; q++) {
@@ -275,13 +310,15 @@ static void reset(void) {
 	}
 	neoZ80Reset();
 	neoYmPower();
-	if (boardSlots > 1) {
+	if (neoRoms.cd) {
+		neoCdReset();
+	} else if (boardSlots > 1) {
 		resetSlots(false);
 	} else {
 		neoCartReset();
 	}
 	neo68kReset();
-	neo.watchdogDeadline = neo.clock + NEO_WATCHDOG;
+	kickWatchdog();
 }
 
 static void lineStart(void) {
@@ -299,6 +336,7 @@ void neoEvents(void) {
 		// The earliest due first.
 		uint64_t const line = neo.lineStart + NEO_LINE, vblank = vblankIrqAt(), reload = timerReloadAt();
 		uint64_t const timer = neo.lspc.timerArmed ? neo.lspc.timerDeadline : UINT64_MAX;
+		uint64_t const drive = neoRoms.cd ? neoCd.drive.nextTick : UINT64_MAX;
 		uint64_t first = line;
 		int which = 0;
 		if (vblank < first) {
@@ -313,6 +351,9 @@ void neoEvents(void) {
 		if (neo.watchdogDeadline < first) {
 			first = neo.watchdogDeadline, which = 4;
 		}
+		if (drive < first) {
+			first = drive, which = 5;
+		}
 		if (first > neo.clock) {
 			break;
 		}
@@ -322,8 +363,7 @@ void neoEvents(void) {
 			break;
 		case 1:
 			neo.lineDone |= 1;
-			neo.irqPending |= NEO_IRQ_VBLANK;
-			neoIrqUpdate();
+			neoIrqRaise(NEO_IRQ_VBLANK);
 			break;
 		case 2:
 			neo.lineDone |= 2;
@@ -334,6 +374,9 @@ void neoEvents(void) {
 			break;
 		case 4:
 			reset();
+			break;
+		case 5:
+			neoCdTick();
 			break;
 		}
 	}
@@ -537,6 +580,9 @@ static uint16_t memoryCardState(void) {
 
 uint16_t neoBusRead(unsigned upper, unsigned lower, uint32_t address) {
 	uint16_t const open = neo68kOpenBus();
+	if (neoRoms.cd && (address < 0x300000 || (address >= 0x800000 && (address < 0xc00000 || address >= 0xd00000)))) {
+		return neoCdRead(upper, lower, address, open);
+	}
 	if (address < 0x100000) {
 		if (address < 0x10000) {
 			return neoRomWord(neo.latch & NEO_LATCH_CART_VECTORS ? programPage : vectorPage, 0x10000, address, open);
@@ -630,6 +676,9 @@ void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data
 	if (neoIoTrace && address >= 0x300000 && address < 0x400000) {
 		neoIoTrace(neo.clock, address | !upper, data, upper && lower ? 2 : 1);
 	}
+	if (neoRoms.cd && neoCdWrite(upper, lower, address, data)) {
+		return;
+	}
 	if (address >= 0x200000 && address < 0x300000) {
 		neoCartWrite(upper, lower, address, data);
 		return;
@@ -646,7 +695,7 @@ void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data
 	switch (address >> 17) {
 	case 0x18:  // 0x300000
 		if (lower) {
-			neo.watchdogDeadline = neo.clock + NEO_WATCHDOG;
+			kickWatchdog();
 			nextEvent();
 		}
 		break;
@@ -656,7 +705,9 @@ void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data
 			if (neoCommandTrace) {
 				neoCommandTrace(neo.clock, (uint8_t) (data >> 8));
 			}
-			neoZ80Command((uint8_t) (data >> 8));
+			if (!neoRoms.cd || !neoCdSoundCommand((uint8_t) (data >> 8))) {
+				neoZ80Command((uint8_t) (data >> 8));
+			}
 		}
 		break;
 	case 0x1c:  // 0x380000
@@ -683,10 +734,13 @@ _Static_assert(offsetof(struct NeoMachine, card) == offsetof(struct NeoMachine, 
 	"the save file is the three together, at the end");
 
 uint8_t* neoSaveData(void) {
-	return neo.backup;
+	return loaded && neoRoms.cd ? neoCd.backup : neo.backup;
 }
 
 size_t neoSaveSize(void) {
+	if (loaded && neoRoms.cd) {
+		return sizeof(neoCd.backup);
+	}
 	int slots = 0;  // up to the last slot whose cartridge keeps its RAM
 	for (int slot = 0; loaded && slot < boardSlots; slot++) {
 		if (neoCartChips(slotGame(slot)->cart).battery) {
@@ -717,6 +771,46 @@ static bool hasExtension(const char* path, const char* extension) {
 
 bool neoIsSlotList(const char* path) {
 	return hasExtension(path, ".mvs");
+}
+
+static const char* const discImages[] = {".cue", ".chd", ".iso", ".ccd", ".m3u", ".mds", ".ecm"};
+
+static bool isDiscImage(const char* path) {
+	for (size_t i = 0; i < sizeof(discImages) / sizeof(discImages[0]); i++) {
+		if (hasExtension(path, discImages[i])) {
+			return true;
+		}
+	}
+	return false;
+}
+
+bool neoIsDisc(const char* path) {
+	if (isDiscImage(path) || hasExtension(path, ".7z")) {
+		return true;  // (a set is a zip, never a .7z)
+	}
+	if (!hasExtension(path, ".zip")) {
+		return false;
+	}
+	// A zip with a disc image in it, not a set's ROMs.
+	struct NeoZip z;
+	memset(&z, 0, sizeof(z));
+	if (!neoZipOpen(&z, path)) {
+		return false;
+	}
+	bool disc = false;
+	mz_uint const n = mz_zip_reader_get_num_files(&z.zip);
+	for (mz_uint i = 0; i < n && !disc; i++) {
+		char name[1024];
+		if (mz_zip_reader_get_filename(&z.zip, i, name, sizeof(name))) {
+			disc = isDiscImage(name);
+		}
+	}
+	neoZipClose(&z);
+	return disc;
+}
+
+bool neoIsCd(void) {
+	return loaded && neoRoms.cd;
 }
 
 // A multi-slot list's sets' paths, in slot order: false with the reason in problem.
@@ -774,9 +868,51 @@ static const uint8_t* region(const struct NeoGame* g, int r, uint32_t* size) {
 	return g->region[r].data;
 }
 
+// A disc, on the Neo Geo CD: its BIOS, the disc, and the RAMs the BIOS loads it into for ROMs.
+static bool cdLoad(const char* path, const struct NeoConfig* config, char* problem, size_t size) {
+	int model = config->cdUniverse ? NEO_CD_Z : config->cdModel;
+	if (!neoCdBiosLoad(&neoBios, &model, config->cdUniverse, path, config->systemFolder)) {
+		snprintf(problem, size, "%s", neoBios.problem);
+		neoUnload();
+		return false;
+	}
+	if (!neoCdOpen(path, problem, size)) {
+		neoUnload();
+		return false;
+	}
+	snprintf(problem, size, "%s", neoBios.problem);
+	memset(&neoRoms, 0, sizeof(neoRoms));
+	neoRoms.aes = neoRoms.cd = true;
+	neoRoms.bios = neoBios.rom;
+	neoRoms.biosSize = neoBios.romSize;
+	neoRoms.zoom = neoBios.zoom;
+	neoRoms.m = neoCd.z80, neoRoms.mSize = sizeof(neoCd.z80);
+	neoRoms.s = neoCd.fix, neoRoms.sSize = sizeof(neoCd.fix);
+	neoRoms.sprites = neoCd.sprites, neoRoms.spriteMask = sizeof(neoCd.sprites) * 2 - 1;
+	neoRoms.v1 = neoRoms.v2 = neoCd.pcm;
+	neoRoms.v1Size = neoRoms.v2Size = sizeof(neoCd.pcm);
+	neoCdConfigure(model, config->cdRegion);
+	boardSlots = 1;
+	pickControls();
+	// The internal memory card from nothing, which a save file loaded over it replaces; the Universe
+	// BIOS's own settings in it, for the CDZ and the region (Geolith's).
+	memset(neoCd.backup, 0, sizeof(neoCd.backup));
+	if (neoBios.universe) {
+		static const uint8_t regions[] = {0x00, 0x10, 0x20};
+		uint8_t const settings[4] = {0x56, 0x32, 0x02, regions[config->cdRegion % 3]};
+		memcpy(neoCd.backup, settings, sizeof(settings));
+	}
+	loaded = true;
+	neoPower();
+	return true;
+}
+
 bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, size_t size) {
 	neoUnload();
 	*problem = 0;
+	if (neoIsDisc(path)) {
+		return cdLoad(path, config, problem, size);
+	}
 	static char paths[NEO_SLOTS_MAX][4096];
 	int count = 1;
 	bool const list = neoIsSlotList(path);
@@ -884,6 +1020,7 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 }
 
 void neoUnload(void) {
+	neoPictureStop();  // its lines read the ROMs freed here
 	loaded = false;
 	for (int slot = 0; slot < NEO_SLOTS_MAX; slot++) {
 		neoGameFree(slotGame(slot));
@@ -893,6 +1030,7 @@ void neoUnload(void) {
 	}
 	memset(slotRoms, 0, sizeof(slotRoms));
 	boardSlots = 0;
+	neoCdClose();
 	neoBiosFree(&neoBios);
 	memset(&neoRoms, 0, sizeof(neoRoms));
 }
@@ -900,6 +1038,7 @@ void neoUnload(void) {
 // Power: everything from nothing but what outlives it: the battery-backed RAM, the memory card, the
 // cartridges' RAM and the calendar (the frontend's files).
 void neoPower(void) {
+	neoPictureFence();  // the lines given drawn before the picture and the memory they read are cleared
 	uint8_t const inserted = neo.cardInserted;
 	uint8_t time[sizeof(neo.rtc.time)];
 	memcpy(time, neo.rtc.time, sizeof(time));
@@ -920,18 +1059,28 @@ void neoPower(void) {
 	neo.slots = (uint8_t) boardSlots;
 	neoRtcPower();
 	neoLspcPower();
-	pickSlot(0);
+	if (neoRoms.cd) {
+		neoCdPower();
+		neo.lspc.fixBanks = NEO_FIX_BANKS_NONE;
+	} else {
+		pickSlot(0);
+	}
 	neoYmSoundStart();
 	neoYmPower();
 	neoZ80Power();
-	resetSlots(true);
+	if (neoRoms.cd) {
+		mapSlot();
+		neoCdReset();
+	} else {
+		resetSlots(true);
+	}
 	// The 68000 comes out of reset 44 master clocks in, so that it's where MAME's is: its reset takes
 	// the manual's 40 clocks here, 62 in MAME's. Where it is against the LSPC at power is anyone's
 	// guess on a board, so this costs nothing and keeps the two comparable.
 	neo.clock = 44;
 	neo68kPower();
 	neo68kReset();
-	neo.watchdogDeadline = NEO_WATCHDOG;
+	kickWatchdog();
 	neoIrqUpdate();
 	neoLspcLineStart();  // line 240's sprites
 	nextEvent();
@@ -948,12 +1097,22 @@ void neoRunFrame(void) {
 	neoZ80Sync();
 	neoYmFrame(neo.frameEnd);
 	neo.frameEnd += NEO_FRAME;
+	neoPictureFence();  // the picture whole
+}
+
+void neoSetMode(int mode, bool threads) {
+	neoPictureWanted(mode == NEO_MODE_FAST && threads);
 }
 
 // States: the machine up to the board's slots' RAM, the processors and the sound chip's insides, then
-// each slot's chips' own state.
+// each slot's chips' own state; or the Neo Geo CD's hardware.
 
 static const char stateTag[8] = "arqNEO2";
+static const char cdStateTag[8] = "arqNCD1";
+
+static const char* tag(void) {
+	return neoRoms.cd ? cdStateTag : stateTag;
+}
 
 static size_t machineSize(void) {
 	return offsetof(struct NeoMachine, cartRam) + (size_t) boardSlots * sizeof(neo.cartRam[0]);
@@ -967,13 +1126,18 @@ static size_t chipStates(void) {
 	return size;
 }
 
+static size_t cdSize(void) {
+	return neoRoms.cd ? sizeof(neoCd) : 0;
+}
+
 size_t neoStateSize(void) {
-	return sizeof(stateTag) + machineSize() + neo68kStateSize() + neoZ80StateSize() + neoYmStateSize() + chipStates();
+	return sizeof(stateTag) + machineSize() + neo68kStateSize() + neoZ80StateSize() + neoYmStateSize() + chipStates() +
+		cdSize();
 }
 
 void neoStateSave(void* data) {
 	uint8_t* p = data;
-	memcpy(p, stateTag, sizeof(stateTag));
+	memcpy(p, tag(), sizeof(stateTag));
 	p += sizeof(stateTag);
 	memcpy(p, &neo, machineSize());
 	p += machineSize();
@@ -990,11 +1154,12 @@ void neoStateSave(void* data) {
 		memcpy(p, chipState[slot], chipStateSize[slot]);
 		p += chipStateSize[slot];
 	}
+	memcpy(p, &neoCd, cdSize());
 }
 
 bool neoStateLoad(const void* data, size_t size) {
 	const uint8_t* p = data;
-	if (!loaded || size < neoStateSize() || memcmp(p, stateTag, sizeof(stateTag))) {
+	if (!loaded || size < neoStateSize() || memcmp(p, tag(), sizeof(stateTag))) {
 		return false;
 	}
 	p += sizeof(stateTag);
@@ -1004,9 +1169,12 @@ bool neoStateLoad(const void* data, size_t size) {
 	if (slots != boardSlots || slot >= slots) {
 		return false;  // another board's
 	}
+	neoPictureFence();  // the lines given read the memory a state changes
 	memcpy(&neo, p, machineSize());
 	p += machineSize();
-	pickSlot(neo.slot);
+	if (!neoRoms.cd) {
+		pickSlot(neo.slot);
+	}
 	neo68kStateLoad(p);
 	p += neo68kStateSize();
 	neoZ80StateLoad(p);
@@ -1020,8 +1188,9 @@ bool neoStateLoad(const void* data, size_t size) {
 	if (chipStateSize[neo.slot]) {
 		neoCartStateLoad(chipState[neo.slot]);
 	}
+	memcpy(&neoCd, p, cdSize());
 	mapSlot();
-	neoPaletteRefresh();
+	neoLspcRefresh();
 	neoIrqUpdate();
 	return true;
 }
