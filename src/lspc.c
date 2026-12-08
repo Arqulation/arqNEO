@@ -91,6 +91,7 @@ void neoLspcPower(void) {
 		dacMade = true;
 	}
 	memset(&neo.lspc, 0, sizeof(neo.lspc));
+	neoLspcTimerReset(0);
 	neoLspcRefresh();
 }
 
@@ -146,50 +147,71 @@ static void setAddress(uint16_t data) {
 	neo.lspc.vramRead = neo.lspc.vram[neo.lspc.vramAddress];
 }
 
-// The display position counter counts down a pixel at a time, and its interrupt comes as a count takes it
-// to 0. A load (a write to REG_TIMERLOW, or the vertical blank's, when told to) puts the reload value in
-// it at the next pixel, and so does being at 0 when told to reload there: an interrupt every reload
-// value + 1 pixels. At 0 and not reloaded, it goes on down from 0xffffffff, 2^32 pixels round. A reload
-// value of 0 brings no interrupt: loaded with 0, the counter is at 0 without counting to it, and
-// reloading it there keeps it at 0 (parked) until the reload value or the mode changes. The Neo Geo CD
-// has a game that loads 0 and sets its real period a few instructions later, which an interrupt every
-// pixel wouldn't let it reach (docs/OPEN-QUESTIONS.md).
+// The display position counter counts down at each of the pixel clock's falling edges (every 4 master
+// clocks from a line's start). Its interrupt comes at the edge after it reaches 0, whether a count or a
+// load put it there, and the 68000 sees it at the clock's next rising edge, half a pixel on: an
+// interrupt every reload value + 1 pixels, as the LSPC's netlist (the MiSTer core's) has it and as the
+// neogeodev wiki's example has it. At the interrupt's edge, a counter told to reload there takes the
+// reload value; one that isn't goes on down from 0xffffffff, 2^32 pixels round. A write to REG_TIMERLOW
+// that loads it does so at the second edge after the write (the LSPC's synchroniser); the vertical
+// blank's load comes at a fixed point in line 0x1f0.
+//
+// A reload value of 0 reloaded at 0 keeps the counter at 0: its interrupt line goes up a pixel after it
+// gets there and stays up (parked), so the 68000 gets one interrupt and no more until the line comes
+// down (the reload value or the mode changes) or the interrupt's enable comes on again. The wiki has an
+// interrupt every pixel there, which nobody has measured; a Neo Geo CD game loads 0 with the timer on
+// and repeating and sets its real period a few instructions later, which it couldn't with an interrupt
+// every pixel (docs/OPEN-QUESTIONS.md).
 enum { TIMER_OFF, TIMER_COUNTING, TIMER_PARKED };
 
-static void timerCount(uint64_t from, uint64_t pixels) {
+// The pixel clock's next falling edge after `clock`.
+static uint64_t nextEdge(uint64_t clock) {
+	return (clock / NEO_MCLK_PIXEL + 1) * NEO_MCLK_PIXEL;
+}
+
+// The counter's interrupt `pixels` edges after the edge `edge`, which the 68000 sees half a pixel later.
+static void timerCount(uint64_t edge, uint64_t pixels) {
 	neo.lspc.timerArmed = TIMER_COUNTING;
-	neo.lspc.timerDeadline = from + pixels * NEO_MCLK_PIXEL;
+	neo.lspc.timerDeadline = edge + pixels * NEO_MCLK_PIXEL + NEO_MCLK_PIXEL / 2;
 	neoScheduleEvent(neo.lspc.timerDeadline);
 }
 
-// The reload value put in the counter a pixel after `at`.
-static void timerLoad(uint64_t at) {
-	if (neo.lspc.timerCounter) {
-		timerCount(at, (uint64_t) neo.lspc.timerCounter + 1);
-	} else if (neo.lspc.timerControl & 0x80) {
-		neo.lspc.timerArmed = TIMER_PARKED;
-		neo.lspc.timerDeadline = UINT64_MAX;
-	} else {
-		timerCount(at, 1 + ((uint64_t) 1 << 32));
+// The reload value put in the counter at the edge `edge`.
+static void timerLoad(uint64_t edge) {
+	if (neo.lspc.timerCounter || !(neo.lspc.timerControl & 0x80)) {
+		timerCount(edge, (uint64_t) neo.lspc.timerCounter + 1);
+	} else if (neo.lspc.timerArmed != TIMER_PARKED) {
+		timerCount(edge, 1);  // 0, and reloaded at 0: its one interrupt, then parked there
 	}
 }
 
-void neoLspcTimerReload(void) {
+// At power and at the board's reset: the counter cleared (0xffffffff to go), its mode's bits off; the
+// reload value is kept.
+void neoLspcTimerReset(uint64_t clock) {
+	neo.lspc.timerControl = 0;
+	neo.lspc.animationDisabled = 0;
+	timerCount(nextEdge(clock), (uint64_t) 1 << 32);
+}
+
+void neoLspcTimerReload(uint64_t at) {
 	if (neo.lspc.timerControl & 0x40) {
-		timerLoad(neo.clock);
+		timerLoad(at);
 	}
 }
 
 void neoLspcTimerDue(void) {
-	// From when it came, not from when the board got to it.
-	uint64_t const due = neo.lspc.timerDeadline;
+	// From the edge it came at, not from when the board got to it.
+	uint64_t const edge = neo.lspc.timerDeadline - NEO_MCLK_PIXEL / 2;
 	if (neo.lspc.timerControl & 0x10) {
 		neoIrqRaise(NEO_IRQ_TIMER);
 	}
-	if (neo.lspc.timerControl & 0x80) {
-		timerLoad(due);
+	if (!(neo.lspc.timerControl & 0x80)) {
+		timerCount(edge, (uint64_t) 1 << 32);
+	} else if (neo.lspc.timerCounter) {
+		timerCount(edge, (uint64_t) neo.lspc.timerCounter + 1);
 	} else {
-		timerCount(due, (uint64_t) 1 << 32);
+		neo.lspc.timerArmed = TIMER_PARKED;
+		neo.lspc.timerDeadline = UINT64_MAX;
 	}
 }
 
@@ -247,21 +269,31 @@ void neoLspcWrite(uint32_t address, uint16_t data, unsigned upper, unsigned lowe
 	case 3:
 		neo.lspc.animationSpeed = (uint8_t) (data >> 8);
 		neo.lspc.animationDisabled = (data >> 3) & 1;
-		neo.lspc.timerControl = (uint8_t) (data & 0xf0);
-		if (neo.lspc.timerArmed == TIMER_PARKED && !(neo.lspc.timerControl & 0x80)) {
-			timerCount(neo.clock, (uint64_t) 1 << 32);  // down from 0
+		if (neo.lspc.timerArmed == TIMER_PARKED) {
+			// Parked, its interrupt line up: the enable coming on lets the line through again, and the
+			// reload at 0 turned off sends the counter on down from 0 at the next edge.
+			if ((data & 0x10) && !(neo.lspc.timerControl & 0x10)) {
+				neoIrqRaise(NEO_IRQ_TIMER);
+			}
+			if (!(data & 0x80)) {
+				neo.lspc.timerControl = (uint8_t) (data & 0xf0);
+				timerCount(nextEdge(neo.clock), (uint64_t) 1 << 32);
+			}
 		}
+		neo.lspc.timerControl = (uint8_t) (data & 0xf0);
 		break;
 	case 4:
 		neo.lspc.timerCounter = (neo.lspc.timerCounter & 0x0000ffff) | (uint32_t) data << 16;
 		if (neo.lspc.timerArmed == TIMER_PARKED && neo.lspc.timerCounter) {
-			timerLoad(neo.clock);  // the parked counter's next reload
+			timerLoad(nextEdge(neo.clock));  // the parked counter's reload at the next edge
 		}
 		break;
 	case 5:
 		neo.lspc.timerCounter = (neo.lspc.timerCounter & 0xffff0000) | data;
-		if ((neo.lspc.timerControl & 0x20) || (neo.lspc.timerArmed == TIMER_PARKED && neo.lspc.timerCounter)) {
-			timerLoad(neo.clock);
+		if (neo.lspc.timerControl & 0x20) {
+			timerLoad(nextEdge(neo.clock) + NEO_MCLK_PIXEL);  // through the synchroniser: the second edge
+		} else if (neo.lspc.timerArmed == TIMER_PARKED && neo.lspc.timerCounter) {
+			timerLoad(nextEdge(neo.clock));
 		}
 		break;
 	case 6:

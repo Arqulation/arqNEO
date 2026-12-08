@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: GPL-2.0-or-later
  * The SSG, ADPCM-A and ADPCM-B follow ymfm's model of them (Aaron Giles, BSD-3-Clause; see
  * LICENSES/BSD-3-Clause-ymfm.txt) as Geolith's C port has it (Rupert Carmichael, BSD-3-Clause; see
- * LICENSES/BSD-3-Clause-Geolith.txt); the mix of the SSG and the rest follows MAME's neogeo.cpp
+ * LICENSES/BSD-3-Clause-Geolith.txt); the FM and ADPCM's weight in the mix follows MAME's neogeo.cpp
  * (BSD-3-Clause; see LICENSES/BSD-3-Clause-MAME.txt). */
 
 // The YM2610's sound. Every 144 of its clocks (432 master clocks) it makes a sample: the four FM
@@ -11,7 +11,11 @@
 // sample, 18.5 kHz) and the ADPCM-B channel, mixed at full precision and clamped to 16 bits, as the
 // chip sends them to its DAC (the YM3016). The SSG, its three square waves, noise and envelope, runs at
 // 250 kHz (every 96 master clocks) and comes out apart, on the chip's analog pin; each sample here takes
-// its average over the sample's time. The board mixes the two (MAME's weights: 0.98 and 0.84).
+// its average over the sample's time. The board mixes the two through equal resistors (the AES's
+// schematic): the DAC's at 0.98 (MAME's weight), the SSG's at 0.73, which makes one SSG channel at full
+// level as loud, peak to peak, as one FM carrier at full level. An MDFourier comparison of an AES's
+// recording with the MiSTer core's mix, which has them so, matches within half a dB; Yamaha's
+// datasheets put the SSG 0.6 dB louder, MAME 1.2 dB (docs/OPEN-QUESTIONS.md).
 //
 // The samples are made when something needs them: before a register changes, before the Z80 reads the
 // ADPCM flags, and at the end of a frame, from the Z80's clock. A frame's are put in neoAudio.
@@ -349,7 +353,7 @@ static void sample(void) {
 	int32_t const left = clamp16(out[0]), right = clamp16(out[1]);
 	uint64_t const at = ym.next * SAMPLE;
 	int32_t const ssg = ssgAverage(at - SAMPLE, at);
-	put(clamp16((left * 98 + ssg * 84) / 100), clamp16((right * 98 + ssg * 84) / 100));
+	put(clamp16((left * 98 + ssg * 73) / 100), clamp16((right * 98 + ssg * 73) / 100));
 	ym.next++;
 }
 

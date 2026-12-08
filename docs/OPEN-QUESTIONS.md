@@ -30,10 +30,17 @@ that's not what was meant.
 ## Sound
 
 - **The output rate.** The YM2610's own, 55,555.6 Hz (8 MHz / 144), given to the frontend as it is.
-- **The SSG's level.** The SSG follows ymfm (its 32-step volume table, the three channels summed and
-  scaled by 2/3), mixed with the FM and ADPCM at MAME's weights (0.84 and 0.98). MAME plays the SSG
-  through its own AY-8910 instead, and comes out about 1.7 dB quieter on SSG noise; overall the two
-  match within 0.2 dB. Which is the board's needs a recording.
+- **The SSG's level.** The SSG follows ymfm (its 32-step volume table, as Yamaha's YM2608 manual
+  describes the same block, the three channels summed and scaled by 2/3). The AES's schematic mixes the
+  SSG's pin and each of the YM3016's outputs through equal resistors, and the datasheets' levels (the
+  SSG's 1 V p-p for three channels at full, the YM3016's 2.5 V p-p) put one SSG channel at full level
+  about 0.6 dB louder than one FM carrier at full level (−1.4 to +1.4 dB with the parts' spread). An
+  MDFourier comparison of an AES's recording with the MiSTer core's mix, where the two are level, matches
+  within half a dB. arqNEO makes them level: the SSG at 0.73 beside the DAC's 0.98. MAME has the SSG
+  1.2 dB louder (its 2015 weight, matched by ear to an MV-2F). Every ratio against FM takes the YM2610's
+  carrier to fill 13 bits of the DAC's 16, which is the emulators' reading, not Yamaha's. Boards differ:
+  a recording of an MV-1FS has the SSG 2 to 3 dB louder, and the MV-1FZ's mono mix puts it about 6 dB
+  quieter.
 - **The timers' start.** A YM2610 timer counts samples, so on the chip a start takes effect at a
   sample's edge. arqNEO counts the period from the write, as ymfm and MAME do (timer B less the samples
   its free-running prescaler has counted), which keeps it in step with MAME; where the chip's edges
@@ -86,12 +93,18 @@ reply when the Z80 writes it, as the board's latch gives it, so the difference i
 ## Multi-slot boards
 
 - **The slot count the BIOS reads.** The BIOS counts 2 slots unless 0x300081's bit 6 is set, then 4,
-  or 6 with 0x320001's bit 5 set too. arqNEO sets them by the board's slots (a 2-slot board leaves both
-  clear). MAME's 2- and 4-slot boards both set bit 6, so on its 2-slot board the BIOS looks for 4.
+  or 6 with 0x320001's bit 5 set too. arqNEO sets them as the diagnostics BIOS's author found them on
+  every kind of board: the one-slot boards bit 5 alone, the 2-slot boards neither, the 4-slot boards bit
+  6 alone, the 6-slot boards both (Charles MacDonald's MV-2F reads bit 5 clear too). MAME's 2- and
+  4-slot boards both set bit 6, so on its 2-slot board the BIOS looks for 4, and its one-slot boards
+  leave bit 5 clear.
 - **A switch doesn't reset the sound.** MAME resets the Z80, the YM2610 and the cartridge's banks when
   the slot changes (its source calls it a workaround); arqNEO leaves them, since the BIOS has the sound
   driver wait in its RAM before the switch (command 1) and start the new cartridge's afterwards
-  (command 3), and each cartridge keeps its own bank registers. With MAME's resets added, a scratch
+  (command 3), and each cartridge keeps its own bank registers. The board's only reset for the Z80 and
+  the YM2610 is the system's /RESET (Charles MacDonald's notes), the slot register drives nothing but
+  the slot's multiplexers (the neogeodev wiki's MV-2F page), and the diagnostics BIOS's sound program
+  recovers from switches its Z80 ran through. With MAME's resets added, a scratch
   build of arqNEO matches MAME's 68000 writes through the BIOS's scan of the slots and each game's
   start-up.
 - **A slot the board hasn't** is ignored, as MAME ignores it. The LED and EL displays (credits, the slot)
@@ -100,21 +113,43 @@ reply when the Z80 writes it, as the board's latch gives it, so the difference i
 ## The board
 
 - **A palette byte write** stores the whole word (the byte on both halves), as MAME does.
-- **The watchdog on the AES.** It runs as on the MVS.
-- **The display position timer at 0.** A count takes the counter to 0 and brings the interrupt, and a
-  load puts the reload value in it at the next pixel: an interrupt every reload value + 1 pixels, as
-  MAME has it and as the neogeodev wiki's example has it (767 for every two lines). The wiki gives 0 as
-  "1 pixel", which an interrupt every pixel would make. arqNEO gives 0 no interrupt instead: loaded
-  with 0, the counter is at 0 without having counted to it, and reloading it there keeps it at 0
-  (parked) until the reload value or the mode changes. Geolith's counter fires at the count that takes
-  it to 0 too, so 0 brings none (though its period is the reload value, not one more). A Neo Geo CD
-  game that ships on disc loads 0 with the timer on and repeating, and sets the real period a few
-  instructions later, in its vertical blank's interrupt. On the CD the timer's level is above the
-  vertical blank's, so an interrupt every pixel would never let it get there: the watchdog would reset
-  the board. A counter
-  at 0 and not reloaded goes on down from 0xffffffff and comes back to 0 after 2^32 pixels (about 12
-  minutes), as a 32-bit down counter does and as Geolith's does; MAME stops it there. Needs a test on
-  the hardware: a load of 0 (and of 1 to 4) with the timer on and repeating.
+- **The watchdog.** A 4-bit count of frames in NEO-B1, as the MiSTer core's netlist has it: each
+  vertical blank's end (BNKB rising) steps it, a kick (a write to 0x300001, any even-byte-strobe write in
+  0x300000-0x31ffff) clears it, and at 8 it pulls /RESET and holds it until the count comes round to 0,
+  8 frames later. Left alone, the board resets 7 to 8 frames after the last kick (8 frames is the
+  3,244,032 master clocks MAME and Charles MacDonald give). While /RESET is held the 68000, the Z80 and
+  the YM2610 stop; the latch, the cartridge's chips and the LSPC's mode bits are reset; when it lets go
+  the LSPC's counter is cleared and it asks for the cold boot interrupt (its flop takes /RESET's rising
+  edge, as MAME's reset raises it too).
+  - At power, the netlist and the wiki's Reset page hold /RESET for 8 frames as well, and the LSPC's
+    video counters restart as /RESET lets go, so the 68000 would start at a known place in the
+    picture. arqNEO doesn't yet: its 68000 starts where MAME's does (Timing against MAME), which keeps
+    the two comparable; the counters' values at the restart are still to be read from the netlist.
+  - On the AES it runs as on the MVS, as in the MiSTer core. MAME has none there; the wiki says NEO-B1
+    holds it, with a pull-up on its enable pin that a jumper can ground, and not what an AES does with
+    the pin.
+  - The 68000's RESET instruction pulls the same line (Charles MacDonald's notes), which would reset the
+    Z80, the YM2610 and the latch; arqNEO's doesn't, and no game here is known to use it.
+- **The display position timer.** arqNEO follows the LSPC's netlist as the MiSTer core has it (from
+  Furrtek's reading of the chip). The counter steps down at each falling edge of the pixel clock; the
+  interrupt comes at the edge after it reaches 0, whether a count or a load put it there, and the
+  68000 sees it half a pixel later: an interrupt every reload value + 1 pixels, as the wiki's example
+  has it (767 for every two lines) and Charles MacDonald measured (0x17f for every line).
+  - A write to REG_TIMERLOW that loads the counter does so at the second pixel edge after the write
+    (the LSPC's synchroniser), 1 to 2 pixels later; MAME and the wiki load it at the write.
+  - The vertical blank's load comes 1140 master clocks into line 0x1f0, so that the interrupt from a
+    load of 0 is seen at 1146, where Charles MacDonald measured it (MAME loads at 1146).
+  - A reload value of 0, reloaded at 0, keeps the counter at 0: its interrupt line goes up a pixel
+    after it gets there and stays up, so the 68000 gets one interrupt, and another only when the line
+    comes down and up again (the value or the mode changing) or its enable comes on again. The wiki and
+    Charles MacDonald give 0 as an interrupt every pixel, and neither shows a measurement. A Neo Geo CD
+    game that ships on disc loads 0 with the timer on and repeating, and sets the real period a few
+    instructions later in its vertical blank's interrupt, below the timer's level on the CD: with an
+    interrupt every pixel it would never get there, and the watchdog would reset the board.
+  - A counter at 0 and not reloaded goes on down from 0xffffffff and comes back to 0 after 2^32 pixels
+    (about 12 minutes), as the netlist's free-running counter does; MAME stops it there. Reset clears it
+    (0xffffffff to go) and the mode's bits, and keeps the reload value.
+  - Needs a test on the hardware: a load of 0 (and of 1 to 4) with the timer on and repeating.
 
 ## Neo Geo CD
 
@@ -149,16 +184,26 @@ arqNEO parts from both, it's said here.
   of the word; Geolith's gives 0. The BIOSes read them as words.
 - **The CD's interrupts.** Vectored, as Geolith has them (vertical blank 26, the timer and the cold
   boot 25 on level 3, the decoder 21 and the drive 22 on level 2), each taken once by its acknowledge.
+  Every source agrees on the vectors; MAME 0.289 and the MiSTer core have the same levels, the wiki
+  lists the timer on level 1 and the vertical blank on 2, and the CD's interrupt controller (an
+  LC8953, which the BIOS sets up at start) may make them the BIOS's choice.
   The acknowledge is a read cycle of 4 clocks, so an interrupt takes 44 (the cartridge boards' wait for
   the E clock instead).
-- **The watchdog.** On while 0xff016f is 0 (Geolith's): the BIOS writes 1 there before it loads files
-  and 0 after, so it's on while a game runs, which a game's kicks keep quiet. MAME has no watchdog on
-  the CD and takes 0xff016f as the enable of writes to the transfer area. arqNEO follows Geolith, as
-  every disc here runs with it.
+- **The watchdog.** NEO-GRC holds NEO-B1's watchdog, and 0xff016f's bit 0 drives its enable pin
+  (DOGE): Furrtek's trace of NEO-MGA-T latches it there, cleared at reset. It counts while 0xff016f is
+  0, as Geolith and the MiSTer core have it, and its count is held at 0 while it's 1; the BIOS writes 1
+  before its long DMA copies and 0 after. So it's on from power. The trace's polarities aren't
+  verified (its own note), and read literally they'd be the other way round, which the BIOS's use
+  doesn't fit. MAME has no watchdog on the CD and takes 0xff016f as the enable of writes to the
+  transfer area, a gate that neither MAME nor the MiSTer core keeps.
 - **CD audio.** The drive puts each sector's samples where its clock is, and the mixer plays them two
-  sectors later, at the YM2610's rate through a 16-tap windowed sinc, added to the YM2610's samples at
-  full scale. Geolith's mixer reads sectors as it needs them, at the output rate. The level against the
-  YM2610 is a guess either way: the board's mix needs a recording.
+  sectors later, at the YM2610's rate through a 16-tap windowed sinc, added to the YM2610's samples.
+  Geolith's mixer reads sectors as it needs them, at the output rate. The board has no volume for it
+  (0xff0188 and 0xff018a only read back the samples, for the CD player's meters); the front loader's
+  analog board (CD-ANA-2) mixes it through 13 kΩ beside the YM3016's and the SSG's 10 kΩ, so arqNEO
+  weights it 10/13 of the YM2610's DAC, which takes the two DACs' full-scale swings to be alike: the
+  CD's DAC's (an LC78815) isn't known, and neither is the top loader's or the CDZ's mix. The MiSTer core
+  adds the two 1:1, MAME at 0.5 with a note that the balance isn't known.
 - **The nationality.** 0xff011c's bits 8-11: Japan 0xf, the USA 0xe, Europe 0xd (Geolith's, from the
   top loader's jumpers; it gives Asia Europe's, unsure). The drive's mechanism bit is 0 for all three
   models, as Geolith has it, though its comment says the front loader's is 1. The lid bit is 1 on the

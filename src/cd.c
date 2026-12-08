@@ -26,7 +26,7 @@
 // every 1/75 s while it plays (1/150 s reading data on the CDZ), and a tick every 1/64 s when it doesn't;
 // each tick brings the communication interrupt, each data sector the decoder's. CD audio goes from the
 // drive to the mixer through a ring here, at 44.1 kHz on the board's own clock, and is added to the
-// YM2610's samples (neoCdMixAudio).
+// YM2610's samples at its weight in the board's mix (neoCdMixAudio).
 //
 // Interrupts are vectored, not autovectored as on the cartridge boards: the vertical blank comes on
 // level 1 through vector 26, the timer (and the cold boot's) on level 3 through vector 25, and the CD's
@@ -77,6 +77,10 @@ enum {
 	AUDIO_LATENCY = 2 * SECTOR_SAMPLES,
 	TAPS = 16,
 	PHASES = 256,
+	// CD audio's weight against the YM2610's DAC, of 1024: the DAC's 0.98, by the front loader's mix
+	// (CD-ANA-2: 10 kΩ from the YM3016, 13 kΩ from the CD's DAC) and the two DACs taken to swing alike
+	// at full scale, which no one has measured.
+	CD_LEVEL = 772,
 };
 
 static inline uint8_t toBcd(unsigned v) {
@@ -626,7 +630,7 @@ void neoCdMixAudio(int16_t* out, unsigned count, uint64_t first) {
 			right += ringSample(base + (uint64_t) k, 1) * h[k];
 		}
 		for (int c = 0; c < 2; c++) {
-			int32_t const v = out[2 * i + (unsigned) c] + ((c ? right : left) + (1 << 14)) / 32768;
+			int32_t const v = out[2 * i + (unsigned) c] + (int32_t) (((int64_t) (c ? right : left) * CD_LEVEL + (1 << 24)) >> 25);
 			out[2 * i + (unsigned) c] = (int16_t) (v < -32768 ? -32768 : v > 32767 ? 32767 : v);
 		}
 		last = base;
@@ -1016,10 +1020,9 @@ static void regWrite8(unsigned a, uint8_t v) {
 			break;
 		}
 		break;
-	case 0x16f:  // the watchdog: on at 0
+	case 0x16f:  // the watchdog: on at 0, its count held at 0 while off
 		neoCd.watchdogOn = v == 0;
-		neo.watchdogDeadline = neoCd.watchdogOn ? neo.clock + NEO_WATCHDOG : UINT64_MAX;
-		neoScheduleEvent(neo.watchdogDeadline);
+		neoWatchdogKick();
 		break;
 	case 0x181:  // the drive's interrupt on, and its link from the start
 		neoCd.irqEnabled = v != 0;
@@ -1185,6 +1188,7 @@ void neoCdReset(void) {
 	neoCd.irqFlags = neoCd.irqSources = neoCd.irqEnabled = 0;
 	neoCd.irqMask1 = neoCd.irqMask2 = 0;
 	neoCd.vblankHeld = 0;
+	neoCd.watchdogOn = 1;  // 0xff016f at 0
 	neoCd.dmaAddress1 = neoCd.dmaAddress2 = neoCd.dmaCount = 0;
 	neoCd.dmaValue = neoCd.dmaMode = 0;
 	cdcReset();

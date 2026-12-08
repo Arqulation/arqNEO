@@ -99,6 +99,12 @@ void neo68kReset(void) {
 	m_prefetch();
 }
 
+// Held by /RESET: nothing runs until neo68kReset.
+void neo68kHalt(void) {
+	cpu.r.halt = true;
+	cpu.r.stop = false;
+}
+
 void neo68kIrq(int level) {
 	irqLevel = level;
 }

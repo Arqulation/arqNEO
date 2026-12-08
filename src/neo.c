@@ -293,17 +293,43 @@ void neoZ80Sync(void) {
 	neoZ80Run(neo.clock);
 }
 
-// The watchdog's next deadline from now: the Neo Geo CD's only while 0xff016f turns it on.
+// The watchdog (in NEO-B1, or the Neo Geo CD's NEO-GRC) is a 4-bit count of frames: it steps as each
+// vertical blank ends (BNKB rising, line 0x110), a kick (a write to 0x300001) sets it to 0, and at 8 it
+// pulls /RESET, which it lets go when the count comes round to 0 again, 8 frames later (the MiSTer core's
+// netlist and the neogeodev wiki). Left alone it resets the board 7 to 8 frames after its last kick, as
+// the kick falls in the frame. The Neo Geo CD's counts only while 0xff016f is 0.
+
+// The first end of a vertical blank after `clock`.
+static uint64_t blankEndAfter(uint64_t clock) {
+	uint64_t at = neo.lineStart + (uint64_t) ((NEO_BLANK_END_LINE - neo.line + NEO_LINES) % NEO_LINES) * NEO_LINE + NEO_BLANK_EDGE_AT;
+	while (at <= clock) {
+		at += NEO_FRAME;
+	}
+	return at;
+}
+
+// Its count at 0 from `clock`: the reset at its eighth step.
+static void watchdogFrom(uint64_t clock) {
+	neo.watchdogDeadline = neoRoms.cd && !neoCd.watchdogOn ? UINT64_MAX : blankEndAfter(clock) + 7 * (uint64_t) NEO_FRAME;
+}
+
 static void kickWatchdog(void) {
-	neo.watchdogDeadline = neoRoms.cd && !neoCd.watchdogOn ? UINT64_MAX : neo.clock + NEO_WATCHDOG;
+	watchdogFrom(neo.clock);
+}
+
+void neoWatchdogKick(void) {
+	if (!neo.resetHeld) {
+		kickWatchdog();
+		nextEvent();
+	}
 }
 
 static void setLatch(unsigned output, unsigned value);
 
-// What the watchdog's /RESET does: the latch clears, so the BIOS's vectors, fix layer and Z80 program
-// are back, and the processors and the sound chip start again. The cold boot interrupt isn't asked for.
-// The Neo Geo CD's registers clear too, and its Z80 waits for the BIOS again.
-static void reset(void) {
+// What the watchdog's /RESET does while it holds it, from `at`: the latch clears, so the BIOS's vectors,
+// fix layer and Z80 program are back; the 68000, the Z80 and the sound chip stop and are reset, the
+// LSPC's mode bits go off, and the cartridge's chips (or the Neo Geo CD's registers) are reset.
+static void reset(uint64_t at) {
 	neoZ80Sync();
 	for (unsigned q = 0; q < 8; q++) {
 		setLatch(q, 0);
@@ -317,8 +343,21 @@ static void reset(void) {
 	} else {
 		neoCartReset();
 	}
+	neoLspcTimerReset(at);
+	neo68kHalt();
+	neo.resetHeld = 1;
+	neo.watchdogDeadline = at + 8 * (uint64_t) NEO_FRAME;
+}
+
+// And when it lets /RESET go: the 68000 starts from the vectors, the Z80 from 0, the LSPC's counter is
+// cleared, and the LSPC asks for the cold boot interrupt (its flop takes /RESET's rising edge).
+static void resetEnd(uint64_t at) {
+	neoZ80Sync();
+	neo.resetHeld = 0;
+	neoLspcTimerReset(at);
 	neo68kReset();
-	kickWatchdog();
+	neoIrqRaise(NEO_IRQ_COLD);
+	watchdogFrom(at);
 }
 
 static void lineStart(void) {
@@ -367,13 +406,17 @@ void neoEvents(void) {
 			break;
 		case 2:
 			neo.lineDone |= 2;
-			neoLspcTimerReload();
+			neoLspcTimerReload(first);
 			break;
 		case 3:
 			neoLspcTimerDue();
 			break;
 		case 4:
-			reset();
+			if (neo.resetHeld) {
+				resetEnd(first);
+			} else {
+				reset(first);
+			}
 			break;
 		case 5:
 			neoCdTick();
@@ -623,11 +666,13 @@ uint16_t neoBusRead(unsigned upper, unsigned lower, uint32_t address) {
 		neoZ80Sync();
 		uint16_t data = (uint16_t) (neo.soundReply << 8);
 		if (!neoRoms.aes) {
-			// Coins 1 and 2, service, coins 3 and 4 (low); bit 5 set on the 6-slot board; the calendar's TP
-			// and data out. A board with its own panel takes the coins there.
+			// Coins 1 and 2, service, coins 3 and 4 (low); bit 5 set on the one- and six-slot boards (with
+			// 0x300081's bit 6 the board's slots: a survey of every board by the diagnostics BIOS's author,
+			// docs/OPEN-QUESTIONS.md); the calendar's TP and data out. A board with its own panel takes the
+			// coins there.
 			unsigned const coins = controls == NEO_CONTROLS_PANEL ? 0 :
 				(neoInput.coin & 3) | (neoInput.service ? 4 : 0) | (neoInput.coin & 0x0c) << 1;
-			data |= (uint16_t) ((~coins & 0x1f) | (boardSlots == 6 ? 0x20 : 0) | neoRtcTp() << 6 | neoRtcData() << 7);
+			data |= (uint16_t) ((~coins & 0x1f) | (boardSlots == 6 || boardSlots == 1 ? 0x20 : 0) | neoRtcTp() << 6 | neoRtcData() << 7);
 		}
 		return data;
 	}
@@ -695,8 +740,7 @@ void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data
 	switch (address >> 17) {
 	case 0x18:  // 0x300000
 		if (lower) {
-			kickWatchdog();
-			nextEvent();
+			neoWatchdogKick();
 		}
 		break;
 	case 0x19:  // 0x320000
@@ -1107,8 +1151,8 @@ void neoSetMode(int mode, bool threads) {
 // States: the machine up to the board's slots' RAM, the processors and the sound chip's insides, then
 // each slot's chips' own state; or the Neo Geo CD's hardware.
 
-static const char stateTag[8] = "arqNEO2";
-static const char cdStateTag[8] = "arqNCD1";
+static const char stateTag[8] = "arqNEO3";
+static const char cdStateTag[8] = "arqNCD2";
 
 static const char* tag(void) {
 	return neoRoms.cd ? cdStateTag : stateTag;

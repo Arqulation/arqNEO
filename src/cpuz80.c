@@ -185,7 +185,7 @@ void neoZ80CpuReset(void) {
 }
 
 void neoZ80Run(uint64_t until) {
-	if (neoRoms.cd && neoCdZ80Held() && neo.z80Clock < until) {
+	if ((neo.resetHeld || (neoRoms.cd && neoCdZ80Held())) && neo.z80Clock < until) {
 		// It waits; the sound chip's timers don't.
 		neo.z80Clock = until;
 		neoYmTimers(until);
