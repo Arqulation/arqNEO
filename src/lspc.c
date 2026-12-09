@@ -726,8 +726,13 @@ void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l) {
 			}
 			unsigned const bank = (l->latch & NEO_LATCH_PALETTE_BANK) ? 0x1000 : 0;
 			const uint32_t* const pen = p->pens[l->latch & NEO_LATCH_SHADOW ? 1 : 0] + bank;
-			for (unsigned x = 0; x < NEO_VIDEO_WIDTH; x++) {
-				out[x] = pen[p->lineBuffer[x]];
+			// Eight at a time, their lookups started together (an in-order core would wait on each in turn).
+			const uint16_t* const index = p->lineBuffer;
+			for (unsigned x = 0; x < NEO_VIDEO_WIDTH; x += 8) {
+				uint32_t const c0 = pen[index[x]], c1 = pen[index[x + 1]], c2 = pen[index[x + 2]], c3 = pen[index[x + 3]];
+				uint32_t const c4 = pen[index[x + 4]], c5 = pen[index[x + 5]], c6 = pen[index[x + 6]], c7 = pen[index[x + 7]];
+				out[x] = c0, out[x + 1] = c1, out[x + 2] = c2, out[x + 3] = c3;
+				out[x + 4] = c4, out[x + 5] = c5, out[x + 6] = c6, out[x + 7] = c7;
 			}
 		}
 	}
