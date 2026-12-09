@@ -146,6 +146,7 @@ static void pickSlot(int slot) {
 	neoRoms.m = r->m, neoRoms.mSize = r->mSize;
 	neoRoms.s = r->s, neoRoms.sSize = r->sSize;
 	neoRoms.sprites = r->sprites, neoRoms.spriteMask = r->spriteMask;
+	neoRoms.sRows = r->sRows;
 	neoRoms.v1 = r->v1, neoRoms.v1Size = r->v1Size;
 	neoRoms.v2 = r->v2, neoRoms.v2Size = r->v2Size;
 	// What page 0x000000 shows: the program's first 64 KB, and while the BIOS's vectors are picked
@@ -1081,6 +1082,7 @@ static bool cdLoad(const char* path, const struct NeoConfig* config, char* probl
 	neoRoms.zoom = neoBios.zoom;
 	neoRoms.m = neoCd.z80, neoRoms.mSize = sizeof(neoCd.z80);
 	neoRoms.s = neoCd.fix, neoRoms.sSize = sizeof(neoCd.fix);
+	neoRoms.sRows = NULL;  // (the fix RAM changes)
 	neoRoms.sprites = neoCd.sprites, neoRoms.spriteMask = sizeof(neoCd.sprites) * 2 - 1;
 	neoRoms.v1 = neoRoms.v2 = neoCd.pcm;
 	neoRoms.v1Size = neoRoms.v2Size = sizeof(neoCd.pcm);
@@ -1183,6 +1185,7 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 	}
 	neoRoms.sm1 = neoRoms.aes ? NULL : neoBios.sm1;
 	neoRoms.sfix = neoRoms.aes ? NULL : neoBios.sfix;
+	neoRoms.sfixRows = neoRoms.sfix ? neoLspcFixRows(neoRoms.sfix, NEO_SFIX_SIZE) : NULL;
 	neoRoms.zoom = neoBios.zoom;
 	for (int slot = 0; slot < boardSlots; slot++) {
 		struct NeoGame* const g = slotGame(slot);
@@ -1190,6 +1193,7 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 		r->p = region(g, NEO_R_P, &r->pSize);
 		r->m = region(g, NEO_R_M, &r->mSize);
 		r->s = region(g, NEO_R_S, &r->sSize);
+		r->sRows = r->s ? neoLspcFixRows(r->s, r->sSize) : NULL;
 		r->v1 = region(g, NEO_R_V1, &r->v1Size);
 		r->v2 = region(g, NEO_R_V2, &r->v2Size);
 		if (!neoLspcPrepare(&g->region[NEO_R_C], &r->spriteMask)) {
@@ -1200,6 +1204,11 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 		r->sprites = g->region[NEO_R_C].data;
 		// The chips' own state, for while the slot isn't picked.
 		pickSlot(slot);
+		if (neoCartWritesFix()) {
+			free(r->sRows);  // (its tiles change, so which rows are clear isn't known ahead)
+			r->sRows = NULL;
+			neoRoms.sRows = NULL;
+		}
 		chipStateSize[slot] = neoCartStateSize();
 		if (chipStateSize[slot] && !(chipState[slot] = calloc(1, chipStateSize[slot]))) {
 			snprintf(problem, size, "out of memory for the cartridges");
@@ -1216,6 +1225,7 @@ void neoUnload(void) {
 	neoPictureStop();  // its lines read the ROMs freed here
 	loaded = false;
 	for (int slot = 0; slot < NEO_SLOTS_MAX; slot++) {
+		free(slotRoms[slot].sRows);
 		neoGameFree(slotGame(slot));
 		free(chipState[slot]);
 		chipState[slot] = NULL;
@@ -1225,6 +1235,7 @@ void neoUnload(void) {
 	boardSlots = 0;
 	neoCdClose();
 	neoBiosFree(&neoBios);
+	free(neoRoms.sfixRows);
 	memset(&neoRoms, 0, sizeof(neoRoms));
 }
 

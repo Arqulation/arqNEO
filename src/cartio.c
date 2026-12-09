@@ -282,6 +282,10 @@ static void ct0Write(uint32_t address, uint16_t data) {
 
 // Loading and power
 
+bool neoCartWritesFix(void) {
+	return fixTiles != NULL;
+}
+
 void neoCartLoad(int cart, uint8_t* fix, uint32_t size) {
 	chips = neoCartChips(cart);
 	fixTiles = chips.io == NEO_IO_BOOT26 ? fix : NULL;

@@ -174,6 +174,7 @@ struct NeoRoms {
 	const uint8_t* sfix;                    // the MVS's (NULL on the AES)
 	const uint8_t* zoom;                    // the vertical shrink table (000-lo)
 	uint8_t* sprites; uint32_t spriteMask;  // the C ROMs, 4 bits a pixel, a pixel's index & spriteMask
+	uint8_t* sRows; uint8_t* sfixRows;      // neoLspcFixRows of s and sfix (NULL for the CD's fix RAM)
 	const uint8_t* v1; uint32_t v1Size;
 	const uint8_t* v2; uint32_t v2Size;
 	bool aes;
@@ -215,6 +216,7 @@ void neoProgramPatch(uint32_t address, uint16_t word);  // a word put over the p
 // src/cartio.c
 extern uint16_t neoWindowPlain;             // bit n: page 0x20 + n is the program's bank alone
 void neoCartLoad(int cart, uint8_t* fix, uint32_t fixSize);  // the picked slot's board (fix: its S ROM)
+bool neoCartWritesFix(void);  // the picked slot's board changes its S ROM's tiles as it runs
 bool neoCartBattery(void);
 void neoCartPower(void);
 void neoCartReset(void);
@@ -322,6 +324,8 @@ void neoZ80StateLoad(const uint8_t* data);
 // src/lspc.c
 void neoLspcPower(void);
 bool neoLspcPrepare(struct NeoRegionData* c, uint32_t* mask);  // the C ROMs turned to the renderer's layout
+// A fix ROM's rows that aren't clear: a byte a tile, bit r for its row r (malloc'd; NULL without memory).
+uint8_t* neoLspcFixRows(const uint8_t* gfx, uint32_t size);
                                             // (neoRoms.sprites), at load; mask: neoRoms.spriteMask's
 uint16_t neoLspcRead(uint32_t address, unsigned upper, unsigned lower);
 void neoLspcWrite(uint32_t address, uint16_t data, unsigned upper, unsigned lower);
@@ -363,6 +367,8 @@ struct NeoLine {
 	uint8_t animationCounter, animationDisabled, fixBanks;
 	bool black, hideSprites, hideFix;  // the Neo Geo CD's switches (or the options')
 	bool noSpriteLimit;              // neoVideoOptions
+	const uint8_t* sRows;            // neoLspcFixRows of s and sfix, or NULL
+	const uint8_t* sfixRows;
 };
 void neoLspcPen(uint32_t (*to)[0x2000], unsigned index, uint16_t data);  // a palette entry's colours
 void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l);  // the line before drawn, this one's sprites found

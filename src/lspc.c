@@ -99,6 +99,17 @@ void neoLspcPower(void) {
 // pixels 8-15 are in bytes 0-3 of the row's group (y << 2), pixels 0-7 in bytes 0x40-0x43, bit x of each
 // byte one of the pixel's planes (bytes 3, 1, 2, 0: planes 3 to 0). The region is padded to a power of
 // two so that a pixel's address can be masked.
+uint8_t* neoLspcFixRows(const uint8_t* gfx, uint32_t size) {
+	uint8_t* const rows = size ? calloc((size + 31) >> 5, 1) : NULL;
+	// A tile's 32 bytes: its row r in bytes r, r + 8, r + 16 and r + 24.
+	for (uint32_t i = 0; rows && i < size; i++) {
+		if (gfx[i]) {
+			rows[i >> 5] |= (uint8_t) (1 << (i & 7));
+		}
+	}
+	return rows;
+}
+
 bool neoLspcPrepare(struct NeoRegionData* c, uint32_t* mask) {
 	*mask = 0;
 	if (!c->data || !c->size) {
@@ -407,10 +418,25 @@ static void findSprites(struct NeoPainter* p, unsigned line, bool noLimit) {
 	memset(list + found, 0, (SPRITES_PER_LINE - found + 1) * sizeof(uint16_t));
 }
 
-// The horizontal shrink: which of a tile's 16 pixels show at each of the 16 sizes (MAME's table, from
-// the board).
-static const uint16_t shrinkX[16] = {
-	0x0080, 0x0880, 0x0888, 0x2888, 0x288a, 0x2a8a, 0x2aaa, 0xaaaa, 0xaaea, 0xbaea, 0xbaeb, 0xbbeb, 0xbbef, 0xfbef, 0xfbff, 0xffff,
+// The horizontal shrink, from MAME's table (from the board): at each of the 16 sizes, which of a tile's
+// 16 pixels show, as their positions left to right.
+static const uint8_t shrinkKeep[16][16] = {
+	{8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	{4, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	{4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	{2, 4, 8, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	{2, 4, 8, 12, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	{2, 4, 6, 8, 12, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	{2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 0, 0},
+	{0, 2, 4, 6, 8, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0, 0},
+	{0, 2, 4, 6, 8, 9, 10, 12, 14, 0, 0, 0, 0, 0, 0, 0},
+	{0, 2, 3, 4, 6, 8, 9, 10, 12, 14, 0, 0, 0, 0, 0, 0},
+	{0, 2, 3, 4, 6, 8, 9, 10, 12, 14, 15, 0, 0, 0, 0, 0},
+	{0, 2, 3, 4, 6, 7, 8, 9, 10, 12, 14, 15, 0, 0, 0, 0},
+	{0, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 0, 0, 0},
+	{0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15, 0, 0},
+	{0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 0},
+	{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15},
 };
 
 // A row of a tile's 16 pixels, pixel k in bits 4k-4k+3 (a row is 8 bytes in order, low nibble first; the
@@ -517,25 +543,30 @@ static void drawSprites(struct NeoPainter* p, const struct NeoLine* l, unsigned 
 			pixels = mirrorRow(pixels);  // flipped horizontally
 		}
 		uint16_t const palette = (uint16_t) ((attr >> 8) << 4);
-		if (zoomX == 15) {
-			// All 16 pixels: each one that isn't clear, found by its bits.
-			while (pixels) {
-				unsigned const k = (unsigned) __builtin_ctzll(pixels) >> 2;
-				lineBuffer[(x + k) & 0x1ff] = palette | (uint16_t) ((pixels >> (k << 2)) & 15);
-				pixels &= ~(15ull << (k << 2));
-			}
-			continue;
-		}
-		uint16_t shrink = shrinkX[zoomX];
-		unsigned px = x;
-		for (; shrink; shrink = (uint16_t) (shrink << 1), pixels >>= 4) {
-			if (shrink & 0x8000) {
-				// Pixels past 0x1ff wrap to the line's start, as a sprite comes in from the left.
-				unsigned const colour = pixels & 15;
-				if (colour) {
-					lineBuffer[px & 0x1ff] = palette | (uint16_t) colour;
+		// The pixels shown, at the size's positions; a pixel 0 is clear. Past 0x1ff they wrap to the line's
+		// start, as a sprite comes in from the left; short of that, a straight run the compiler can do
+		// several at a time (a clear pixel writes back what was there).
+		const uint8_t* const keep = shrinkKeep[zoomX];
+		unsigned const count = zoomX + 1;
+		if (x + count <= 0x200) {
+			uint16_t* const d = lineBuffer + x;
+			if (count == 16) {
+				for (unsigned k = 0; k < 16; k++) {
+					unsigned const colour = (unsigned) (pixels >> (k << 2)) & 15;
+					d[k] = colour ? (uint16_t) (palette | colour) : d[k];
 				}
-				px++;
+			} else {
+				for (unsigned k = 0; k < count; k++) {
+					unsigned const colour = (unsigned) (pixels >> (keep[k] << 2)) & 15;
+					d[k] = colour ? (uint16_t) (palette | colour) : d[k];
+				}
+			}
+		} else {
+			for (unsigned k = 0; k < count; k++) {
+				unsigned const colour = (unsigned) (pixels >> (keep[k] << 2)) & 15;
+				if (colour) {
+					lineBuffer[(x + k) & 0x1ff] = (uint16_t) (palette | colour);
+				}
 			}
 		}
 	}
@@ -573,6 +604,9 @@ static void drawFix(struct NeoPainter* p, const struct NeoLine* l, unsigned line
 	if (!gfx) {
 		return;
 	}
+	// The rows that aren't clear, when the ROM's known: a clear one draws nothing.
+	const uint8_t* const rows = cart ? l->sRows : l->sfixRows;
+	uint8_t const bit = (uint8_t) (1 << (line & 7));
 	uint32_t const mask = (cart ? l->sSize : NEO_SFIX_SIZE) - 1;
 	int banks[40] = {0};
 	if (cart && mask > 0x1ffff && l->fixBanks != NEO_FIX_BANKS_NONE) {
@@ -585,6 +619,10 @@ static void drawFix(struct NeoPainter* p, const struct NeoLine* l, unsigned line
 		uint16_t const entry = *map;
 		unsigned const code = (entry & 0x0fffu) + 0x1000u * (unsigned) banks[c];
 		uint32_t const at = (code << 5) | (line & 7);
+		if (rows && !(rows[(at & mask) >> 5] & bit)) {
+			out += 8;
+			continue;
+		}
 		uint16_t const palette = (uint16_t) ((entry >> 12) << 4);
 		for (int k = 0; k < 4; k++) {
 			uint8_t const pair = gfx[(at + columns[k]) & mask];
@@ -647,7 +685,7 @@ void neoLspcLineStart(void) {
 		// The Neo Geo CD's own switches: its picture off (black) while 0xff0119 is 0, as at reset, and its
 		// sprites or fix layer hidden.
 		neoRoms.cd && !neoCd.video, (neoRoms.cd && neoCd.hideSprites) || hideSprites, (neoRoms.cd && neoCd.hideFix) || hideFix,
-		noSpriteLimit,
+		noSpriteLimit, neoRoms.sRows, neoRoms.sfixRows,
 	};
 	if (neoPictureLine(&l)) {
 		findSprites(&live, spriteLine(neo.line), l.noSpriteLimit);
