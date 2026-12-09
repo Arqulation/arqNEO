@@ -31,6 +31,24 @@ static uint32_t bitswap(uint32_t value, int bits, const uint8_t* order) {
 
 #define BITSWAP(value, bits, ...) bitswap((value), (bits), (const uint8_t[]) { __VA_ARGS__ })
 
+// The same as bitswap for values of up to 24 bits, by tables: each byte's bits looked up where they go,
+// for the loops that swap millions of values.
+struct BitSwap {
+	uint32_t byte[3][256];
+};
+
+static void bitSwapMake(struct BitSwap* s, int bits, const uint8_t* order) {
+	for (int b = 0; b < 3; b++) {
+		for (uint32_t v = 0; v < 256; v++) {
+			s->byte[b][v] = bitswap(v << (8 * b), bits, order);
+		}
+	}
+}
+
+static inline uint32_t bitSwapped(const struct BitSwap* s, uint32_t v) {
+	return s->byte[0][v & 0xff] | s->byte[1][(v >> 8) & 0xff] | s->byte[2][(v >> 16) & 0xff];
+}
+
 static uint16_t get16(const uint8_t* p, uint32_t word) {
 	uint16_t v;
 	memcpy(&v, p + 2 * (size_t) word, 2);
@@ -74,6 +92,25 @@ static void cmcPair(uint8_t* r0, uint8_t* r1, uint8_t c0, uint8_t c1, const uint
 	}
 }
 
+// Where a decrypted longword comes from in the encrypted ROM: five steps, each xoring 8 bits of its
+// address by a value the other bits pick.
+static inline uint32_t cmcAddress(uint32_t rpos, uint32_t size, unsigned key, const struct CmcTables* t) {
+	uint32_t baser = rpos ^ key;
+	baser ^= (uint32_t) t->address_8_15_xor1[(baser >> 16) & 0xff] << 8;
+	baser ^= (uint32_t) t->address_8_15_xor2[baser & 0xff] << 8;
+	baser ^= (uint32_t) t->address_16_23_xor1[baser & 0xff] << 16;
+	baser ^= (uint32_t) t->address_16_23_xor2[(baser >> 8) & 0xff] << 16;
+	baser ^= t->address_0_7_xor[(baser >> 8) & 0xff];
+	// Boards of 48 MB and 96 MB: a power of two of ROM and 16 MB more, each part on its own.
+	if (size == 0x3000000) {
+		return rpos < 0x2000000 / 4 ? baser & (0x2000000 / 4 - 1) : 0x2000000 / 4 + (baser & (0x1000000 / 4 - 1));
+	}
+	if (size == 0x6000000) {
+		return rpos < 0x4000000 / 4 ? baser & (0x4000000 / 4 - 1) : 0x4000000 / 4 + (baser & (0x1000000 / 4 - 1));
+	}
+	return baser & (size / 4 - 1);
+}
+
 bool neoCmcSprites(uint8_t* rom, uint32_t size, bool isCmc50, unsigned key) {
 	const struct CmcTables* t = isCmc50 ? &cmc50 : &cmc42;
 	uint32_t const longs = size / 4;
@@ -88,23 +125,14 @@ bool neoCmcSprites(uint8_t* rom, uint32_t size, bool isCmc50, unsigned key) {
 		cmcPair(&buf[4 * rpos + 1], &buf[4 * rpos + 2], rom[4 * rpos + 1], rom[4 * rpos + 2], t->type0_t12, t->type0_t03,
 			t->type1_t12, rpos, ((rpos >> 16) ^ t->address_16_23_xor2[(rpos >> 8) & 0xff]) & 1, t);
 	}
-	// The address: five steps, each xoring 8 bits of it by a value the other bits pick.
+	// The address: each longword from where cmcAddress says, which is all over the ROM; fetched a
+	// little ahead, so the reads' waits overlap.
+	enum { AHEAD = 32 };
 	for (uint32_t rpos = 0; rpos < longs; rpos++) {
-		uint32_t baser = rpos ^ key;
-		baser ^= (uint32_t) t->address_8_15_xor1[(baser >> 16) & 0xff] << 8;
-		baser ^= (uint32_t) t->address_8_15_xor2[baser & 0xff] << 8;
-		baser ^= (uint32_t) t->address_16_23_xor1[baser & 0xff] << 16;
-		baser ^= (uint32_t) t->address_16_23_xor2[(baser >> 8) & 0xff] << 16;
-		baser ^= t->address_0_7_xor[(baser >> 8) & 0xff];
-		// Boards of 48 MB and 96 MB: a power of two of ROM and 16 MB more, each part on its own.
-		if (size == 0x3000000) {
-			baser = rpos < 0x2000000 / 4 ? baser & (0x2000000 / 4 - 1) : 0x2000000 / 4 + (baser & (0x1000000 / 4 - 1));
-		} else if (size == 0x6000000) {
-			baser = rpos < 0x4000000 / 4 ? baser & (0x4000000 / 4 - 1) : 0x4000000 / 4 + (baser & (0x1000000 / 4 - 1));
-		} else {
-			baser &= longs - 1;
+		if (rpos + AHEAD < longs) {
+			__builtin_prefetch(&buf[4 * (size_t) cmcAddress(rpos + AHEAD, size, key, t)]);
 		}
-		memcpy(&rom[4 * rpos], &buf[4 * baser], 4);
+		memcpy(&rom[4 * (size_t) rpos], &buf[4 * (size_t) cmcAddress(rpos, size, key, t)], 4);
 	}
 	free(buf);
 	return true;
@@ -245,8 +273,10 @@ static const struct SmaKind smaKinds[6] = {
 };
 
 static void smaFixed(uint8_t* p, const struct SmaKind* k) {
+	static struct BitSwap swap;
+	bitSwapMake(&swap, 19, k->fixed);
 	for (uint32_t i = 0; i < 0xc0000 / 2; i++) {
-		put16(p, i, get16(p, k->fixedFrom / 2 + bitswap(i, 19, k->fixed)));
+		put16(p, i, get16(p, k->fixedFrom / 2 + bitSwapped(&swap, i)));
 	}
 }
 
@@ -256,8 +286,10 @@ bool neoSmaProgram(uint8_t* p, uint32_t size, unsigned kind) {
 	}
 	const struct SmaKind* k = &smaKinds[kind];
 	uint8_t* banked = p + 0x100000;
+	static struct BitSwap swap;
+	bitSwapMake(&swap, 16, k->data);
 	for (uint32_t i = 0; i < 0x800000 / 2; i++) {
-		put16(banked, i, (uint16_t) bitswap(get16(banked, i), 16, k->data));
+		put16(banked, i, (uint16_t) bitSwapped(&swap, get16(banked, i)));
 	}
 	if (k->fixedFirst) {
 		smaFixed(p, k);
@@ -266,10 +298,11 @@ bool neoSmaProgram(uint8_t* p, uint32_t size, unsigned kind) {
 	if (!buffer) {
 		return false;
 	}
+	bitSwapMake(&swap, k->blockBits, k->bank);
 	for (uint32_t i = 0; i < k->bankedLength / 2; i += k->block / 2) {
 		memcpy(buffer, banked + 2 * i, k->block);
 		for (uint32_t j = 0; j < k->block / 2; j++) {
-			put16(banked, i + j, get16(buffer, bitswap(j, k->blockBits, k->bank)));
+			put16(banked, i + j, get16(buffer, bitSwapped(&swap, j)));
 		}
 	}
 	free(buffer);
@@ -372,9 +405,11 @@ bool neoPvcProgram(uint8_t* rom, uint32_t size, unsigned kind) {
 	for (uint32_t i = 0x100000; i < 0x800000; i++) {
 		rom[i] ^= k->xor2[i % 0x20];
 	}
+	static struct BitSwap swap;
+	bitSwapMake(&swap, 16, k->data);
 	for (uint32_t i = 0x100000; i < 0x800000; i += 4) {
 		uint16_t w = (uint16_t) (rom[i + 1] | rom[i + 2] << 8);
-		w = (uint16_t) bitswap(w, 16, k->data);
+		w = (uint16_t) bitSwapped(&swap, w);
 		rom[i + 1] = (uint8_t) w;
 		rom[i + 2] = (uint8_t) (w >> 8);
 	}

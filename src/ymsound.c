@@ -131,11 +131,61 @@ static int32_t ssgOutput(void) {
 	return sum * 2 / 3;
 }
 
+// While all three channels are at a fixed level of 0 and the output has gone to 0, the steps are only
+// counted (not in a state: ssgCatchUp makes them before anything reads the counters); nothing changes
+// that but a register's write.
+static uint64_t ssgPending;
+
+// A counter's n steps at once, as ssgStep makes them one by one: counting up, and back to 0 with a turn
+// when it reaches period (at least 1); the turns made.
+static uint64_t countSteps(uint32_t* count, uint32_t period, uint64_t n) {
+	uint64_t const first = *count + 1 >= period ? 1 : period - *count;  // the steps to the first turn
+	if (n < first) {
+		*count += (uint32_t) n;
+		return 0;
+	}
+	*count = (uint32_t) ((n - first) % period);
+	return 1 + (n - first) / period;
+}
+
+static void ssgCatchUp(void) {
+	uint64_t const n = ssgPending;
+	if (!n) {
+		return;
+	}
+	ssgPending = 0;
+	for (int c = 0; c < 3; c++) {
+		uint32_t const period = tonePeriod(c);
+		ym.toneState[c] ^= (uint32_t) (countSteps(&ym.toneCount[c], period ? period : 1, n) & 1);
+	}
+	// Noise turns at a count of twice its period, and at 2 for a period of 0 or 1; its shift register
+	// comes round every 131071 turns.
+	uint32_t const noisePeriod = (uint32_t) (ym.ssg[6] & 0x1f) * 2;
+	for (uint64_t turns = countSteps(&ym.noiseCount, noisePeriod < 2 ? 2 : noisePeriod, n) % 131071; turns; turns--) {
+		ym.noiseState ^= ((ym.noiseState & 1) ^ ((ym.noiseState >> 3) & 1)) << 17;
+		ym.noiseState >>= 1;
+	}
+	uint32_t const envelopePeriod = (uint32_t) (ym.ssg[11] | ym.ssg[12] << 8);
+	uint64_t const steps = countSteps(&ym.envelopeCount, envelopePeriod ? envelopePeriod : 1, n);
+	if ((ym.ssg[13] & 1) | (~ym.ssg[13] >> 3 & 1)) {
+		ym.envelopeState = ym.envelopeState + steps > 32 ? 32 : (uint32_t) (ym.envelopeState + steps);  // held at its end
+	} else {
+		ym.envelopeState += (uint32_t) steps;
+	}
+}
+
 // The SSG's average over [from, to).
 static int32_t ssgAverage(uint64_t from, uint64_t to) {
 	int64_t area = 0;
 	uint64_t t = from;
 	while (ym.ssgNext <= to) {
+		if (!ym.ssgValue && !((ym.ssg[8] | ym.ssg[9] | ym.ssg[10]) & 0x1f)) {
+			// Silent from here to the next write: the steps counted, the output 0.
+			uint64_t const n = (to - ym.ssgNext) / SSG_TICK + 1;
+			ssgPending += n;
+			ym.ssgNext += n * SSG_TICK;
+			return (int32_t) (area / (int64_t) (to - from));
+		}
 		area += (int64_t) ym.ssgValue * (int64_t) (ym.ssgNext - t);
 		t = ym.ssgNext;
 		ssgStep();
@@ -435,6 +485,7 @@ void neoYmSoundPower(void) {
 	ym.envelopeCount = ym.envelopeState = 0;
 	ym.noiseCount = 0;
 	ym.noiseState = 1;
+	ssgPending = 0;
 	memset(ym.a, 0, sizeof(ym.a));
 	memset(ym.a + 0x08, 0xdf, 6);
 	memset(ym.aChannel, 0, sizeof(ym.aChannel));
@@ -454,6 +505,7 @@ uint8_t neoYmSsgRead(unsigned address) {
 
 void neoYmRegister(unsigned address, uint8_t data) {
 	if (address < 0x0e) {
+		ssgCatchUp();
 		ym.ssg[address] = data;
 		if (address == 0x0d) {
 			ym.envelopeState = 0;  // a new shape starts the envelope again
@@ -501,9 +553,11 @@ size_t neoYmStateSize(void) {
 }
 
 void neoYmStateSave(uint8_t* data) {
+	ssgCatchUp();
 	memcpy(data, &ym, sizeof(ym));
 }
 
 void neoYmStateLoad(const uint8_t* data) {
 	memcpy(&ym, data, sizeof(ym));
+	ssgPending = 0;
 }

@@ -128,23 +128,28 @@ bool neoLspcPrepare(struct NeoRegionData* c, uint32_t* mask) {
 		c->data = grown;
 		c->size = size;
 	}
+	// A plane's byte spread out: its bit k to bit 4k, so four planes make 8 pixels of 4 bits.
+	uint32_t spread[256];
+	for (unsigned v = 0; v < 256; v++) {
+		spread[v] = 0;
+		for (unsigned k = 0; k < 8; k++) {
+			spread[v] |= ((v >> k) & 1u) << (4 * k);
+		}
+	}
 	uint8_t tile[128];
 	for (uint32_t t = 0; t + 128 <= size; t += 128) {
-		const uint8_t* const src = c->data + t;
-		memcpy(tile, src, sizeof(tile));
+		memcpy(tile, c->data + t, sizeof(tile));
 		uint8_t* dst = c->data + t;
 		for (unsigned y = 0; y < 16; y++) {
 			for (int half = 0; half < 2; half++) {
-				unsigned const base = (half ? 0x00 : 0x40) | (y << 2);
-				for (unsigned x = 0; x < 8; x += 2) {
-					unsigned pixel[2];
-					for (unsigned k = 0; k < 2; k++) {
-						unsigned const bit = x + k;
-						pixel[k] = ((tile[base | 3] >> bit) & 1) << 3 | ((tile[base | 1] >> bit) & 1) << 2 |
-							((tile[base | 2] >> bit) & 1) << 1 | ((tile[base | 0] >> bit) & 1);
-					}
-					*dst++ = (uint8_t) (pixel[0] | pixel[1] << 4);
-				}
+				// 8 pixels, pixel k from bit k of the four planes (planes 3, 1, 2 and 0 its bits 3 to 0),
+				// in 4 bytes, low nibble first.
+				const uint8_t* const planes = &tile[(half ? 0x00 : 0x40) | (y << 2)];
+				uint32_t const pixels = spread[planes[3]] << 3 | spread[planes[1]] << 2 | spread[planes[2]] << 1 | spread[planes[0]];
+				*dst++ = (uint8_t) pixels;
+				*dst++ = (uint8_t) (pixels >> 8);
+				*dst++ = (uint8_t) (pixels >> 16);
+				*dst++ = (uint8_t) (pixels >> 24);
 			}
 		}
 	}
