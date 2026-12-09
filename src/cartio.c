@@ -12,7 +12,8 @@
 // are read straight (neoWindowPlain); the rest come here.
 //
 //   plain boards    a write to 0x2ffff0-0x2fffff picks the bank (MAME's rule: a bank past the end, the first)
-//   battery RAM     8 KB at 0x200000-0x201fff; the V-Liner board's panel at 0x280000 and 0x2c0000
+//   battery RAM     8 KB at 0x200000-0x201fff; a 2001 gambling game's board, made for halls with a coin
+//                   hopper and an operator, adds its cabinet's panel at 0x280000 and 0x2c0000
 //   PRO-CT0         the whole window: a write loads its 32-bit shift register from the address and the
 //                   data (A1 set) or shifts it (by A3, one way or the other); a read gives two of its
 //                   nibbles, picked by A2 and A3 (the sprite serializer, ALPHA-8921, as a lock)
@@ -40,7 +41,8 @@
 static struct NeoCartChips chips;
 static uint16_t originalWords[2];  // the overlay board's program words at 0x100 and 0x102
 uint16_t neoWindowPlain;          // bit n: page 0x20 + n is only the program's bank
-static uint8_t ram2[0x20000];     // the 10th anniversary board's second RAM, host-order words (in a state)
+static uint8_t ram2[0x20000];     // board 26's second RAM, host-order words (in a state): a 2005 bootleg
+                                  // anniversary edition of a fighting series rewrites its program through it
 static uint8_t* fixTiles;         // and the fix layer's tiles it writes (in a state)
 static uint32_t fixSize;
 

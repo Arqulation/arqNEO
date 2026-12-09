@@ -100,7 +100,8 @@ struct NeoCartRegs {
 	uint32_t ct0;               // PRO-CT0's shift register
 	uint8_t ct0Pins;            // and its LOAD, EVEN and H inputs (bits 0-2) as last driven
 	uint16_t overlay16;         // a bootleg board's word at 0x58196
-	uint32_t special;           // the 10th anniversary board's move of the program past 64 KB
+	uint32_t special;           // board 26's move of the program past 64 KB (a 2005 bootleg anniversary
+	                            // edition of a fighting series picks it with a write at 0x2ffff8)
 };
 
 // A cartridge in a slot that isn't picked: its chips, its program's bank and its Z80's (NEO-ZMC's).
