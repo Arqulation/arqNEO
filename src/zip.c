@@ -2,11 +2,14 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later */
 
+// zlib itself inflates (inflateMember), so miniz's stand-ins for its names are left out.
+#define MINIZ_NO_ZLIB_COMPATIBLE_NAMES
 #include "zip.h"
 #include "sets.h"
 
 #include <dirent.h>
 #include <stdlib.h>
+#include <zlib.h>
 #include <string.h>
 #include <strings.h>
 
@@ -116,9 +119,58 @@ int neoZipFindFile(struct NeoZip* zips, int count, uint32_t crc, uint32_t nameCr
 	return -1;
 }
 
+// A deflated member through zlib, which inflates and checks the CRC faster than miniz: its data read
+// from the file a piece at a time, after its local header. False when it couldn't be, or isn't right.
+static bool inflateMember(struct NeoZip* z, const mz_zip_archive_file_stat* st, uint8_t* data, uint32_t size) {
+	uint8_t header[30];
+	if (zipRead(z->file, st->m_local_header_ofs, header, sizeof(header)) != sizeof(header) ||
+		(header[0] | header[1] << 8 | header[2] << 16 | (uint32_t) header[3] << 24) != 0x04034b50) {
+		return false;
+	}
+	mz_uint64 offset = st->m_local_header_ofs + sizeof(header) + (header[26] | header[27] << 8) + (header[28] | header[29] << 8);
+	mz_uint64 left = st->m_comp_size;
+	z_stream stream;
+	memset(&stream, 0, sizeof(stream));
+	if (inflateInit2(&stream, -MAX_WBITS) != Z_OK) {
+		return false;
+	}
+	enum { PIECE = 1 << 18 };
+	uint8_t* const piece = malloc(PIECE);
+	stream.next_out = data;
+	stream.avail_out = size;
+	int result = piece ? Z_OK : Z_MEM_ERROR;
+	while (result == Z_OK && left) {
+		size_t const n = left < PIECE ? (size_t) left : PIECE;
+		if (zipRead(z->file, offset, piece, n) != n) {
+			result = Z_DATA_ERROR;
+			break;
+		}
+		offset += n;
+		left -= n;
+		stream.next_in = piece;
+		stream.avail_in = (uInt) n;
+		while (result == Z_OK && stream.avail_in) {
+			result = inflate(&stream, Z_NO_FLUSH);
+			if (result == Z_OK && !stream.avail_out && stream.avail_in) {
+				result = Z_DATA_ERROR;  // more than the member's size
+			}
+		}
+	}
+	bool const ok = result == Z_STREAM_END && stream.total_out == size && crc32(0, data, size) == st->m_crc32;
+	inflateEnd(&stream);
+	free(piece);
+	return ok;
+}
+
 uint8_t* neoZipExtract(struct NeoZip* z, int index, uint32_t size) {
 	uint8_t* data = malloc(size ? size : 1);
-	if (data && !mz_zip_reader_extract_to_mem(&z->zip, (mz_uint) index, data, size, 0)) {
+	if (!data) {
+		return NULL;
+	}
+	mz_zip_archive_file_stat st;
+	bool const deflated = mz_zip_reader_file_stat(&z->zip, (mz_uint) index, &st) && st.m_method == MZ_DEFLATED &&
+		st.m_uncomp_size == size && !st.m_is_encrypted;
+	if (deflated ? !inflateMember(z, &st, data, size) : !mz_zip_reader_extract_to_mem(&z->zip, (mz_uint) index, data, size, 0)) {
 		free(data);
 		data = NULL;
 	}

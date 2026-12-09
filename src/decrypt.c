@@ -229,7 +229,8 @@ bool neoPcm2Scramble(uint8_t* v, uint32_t size, unsigned kind) {
 	}
 	memcpy(buf, v, SIZE);
 	for (uint32_t i = 0; i < SIZE; i++) {
-		uint32_t j = BITSWAP(i, 24, 23, 22, 21, 20, 19, 18, 17, 0, 15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 16);
+		// MAME's bitswap of the address with bits 0 and 16 exchanged, the rest in place.
+		uint32_t j = (i & ~0x10001u) | (i >> 16 & 1) | (i & 1) << 16;
 		j ^= addrs[kind][1];
 		uint32_t const d = (i + addrs[kind][0]) & 0xffffff;
 		v[j] = buf[d] ^ xordata[kind][j & 7];

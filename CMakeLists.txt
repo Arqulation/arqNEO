@@ -26,7 +26,7 @@ add_library(arq_neo STATIC src/neo.c src/cpu68k.c src/cpuz80.c src/lspc.c src/ym
 	src/cd.c src/lspcthread.c)
 target_include_directories(arq_neo PUBLIC src arqulators/deps/libchdr/deps/miniz-3.1.1 PRIVATE arqulators/common)
 find_package(Threads REQUIRED)
-target_link_libraries(arq_neo PUBLIC miniz m arqulators-disc Threads::Threads PRIVATE arqulators-m68k arqulators-z80 arqulators-opn)
+target_link_libraries(arq_neo PUBLIC miniz m arqulators-disc Threads::Threads ZLIB::ZLIB PRIVATE arqulators-m68k arqulators-z80 arqulators-opn)
 target_compile_options(arq_neo PRIVATE -O2 -Wall -Wextra -Wno-unused-function)
 
 # neorun runs a cartridge without a frontend.

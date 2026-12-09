@@ -51,6 +51,38 @@ const struct NeoSet* neoSetByName(const char* path) {
 static void spread(struct NeoRegionData* r, const struct NeoStep* s, const uint8_t* data) {
 	uint32_t at = s->offset;
 	uint32_t const group = s->group ? s->group : 1;
+	uint32_t const stride = group + s->skip;
+	if (at >= r->size) {
+		return;
+	}
+	if (group == 1) {
+		// A byte at a time (the C ROMs' halves): as many as land in the region.
+		uint32_t n = s->length;
+		uint32_t const fit = (r->size - at + stride - 1) / stride;
+		if (n > fit) {
+			n = fit;
+		}
+		uint8_t* const to = r->data + at;
+		if (stride == 1) {
+			memcpy(to, data, n);
+		} else {
+			for (uint32_t i = 0; i < n; i++) {
+				to[(size_t) i * stride] = data[i];
+			}
+		}
+		return;
+	}
+	if (!(s->flags & NEO_ROM_SWAP)) {
+		// Groups in order: each copied whole, cut short at the file's end or the region's.
+		for (uint32_t i = 0; i < s->length && at < r->size; i += group, at += stride) {
+			uint32_t n = s->length - i < group ? s->length - i : group;
+			if (n > r->size - at) {
+				n = r->size - at;
+			}
+			memcpy(r->data + at, data + i, n);
+		}
+		return;
+	}
 	for (uint32_t i = 0; i < s->length; i += group) {
 		for (uint32_t j = 0; j < group && i + j < s->length; j++) {
 			uint32_t const from = i + ((s->flags & NEO_ROM_SWAP) ? group - 1 - j : j);
