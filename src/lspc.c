@@ -455,6 +455,64 @@ static inline uint64_t spriteRow(const uint8_t* sprites, uint32_t mask, uint32_t
 	return row;
 }
 
+// A row's pixels put in the line 8 or 16 at a time: NEON on ARM, SSE2 on x86-64; one at a time otherwise.
+// rowBytes spreads a row's pixels (pixel k in bits 4k-4k+3) one to a byte, and putEight puts eight of them
+// (as 16 bits) at d, as palette | colour where the colour isn't 0, writing back what's there where it is.
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+static inline uint8x16_t rowBytes(uint64_t pixels) {
+	uint8x8_t const v = vcreate_u8(pixels);
+	uint8x8x2_t const z = vzip_u8(vand_u8(v, vdup_n_u8(15)), vshr_n_u8(v, 4));
+	return vcombine_u8(z.val[0], z.val[1]);
+}
+static inline void putEight(uint16_t* d, uint8x8_t colours, uint16_t palette) {
+	uint16x8_t const c = vmovl_u8(colours);
+	vst1q_u16(d, vbslq_u16(vtstq_u16(c, c), vorrq_u16(c, vdupq_n_u16(palette)), vld1q_u16(d)));
+}
+static inline void putRow16(uint16_t* d, uint64_t pixels, uint16_t palette) {
+	uint8x16_t const b = rowBytes(pixels);
+	putEight(d, vget_low_u8(b), palette);
+	putEight(d + 8, vget_high_u8(b), palette);
+}
+static inline void putRow8(uint16_t* d, uint32_t pixels, uint16_t palette) {
+	putEight(d, vget_low_u8(rowBytes(pixels)), palette);
+}
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+static inline __m128i rowBytes(uint64_t pixels) {
+	__m128i const v = _mm_loadl_epi64((const __m128i*) &pixels);
+	__m128i const low = _mm_set1_epi8(15);
+	return _mm_unpacklo_epi8(_mm_and_si128(v, low), _mm_and_si128(_mm_srli_epi16(v, 4), low));
+}
+static inline void putEight(uint16_t* d, __m128i colours, uint16_t palette) {
+	__m128i const clear = _mm_cmpeq_epi16(colours, _mm_setzero_si128());
+	__m128i const shown = _mm_or_si128(colours, _mm_set1_epi16((short) palette));
+	__m128i const old = _mm_loadu_si128((const __m128i*) d);
+	_mm_storeu_si128((__m128i*) d, _mm_or_si128(_mm_and_si128(clear, old), _mm_andnot_si128(clear, shown)));
+}
+static inline void putRow16(uint16_t* d, uint64_t pixels, uint16_t palette) {
+	__m128i const b = rowBytes(pixels);
+	putEight(d, _mm_unpacklo_epi8(b, _mm_setzero_si128()), palette);
+	putEight(d + 8, _mm_unpackhi_epi8(b, _mm_setzero_si128()), palette);
+}
+static inline void putRow8(uint16_t* d, uint32_t pixels, uint16_t palette) {
+	putEight(d, _mm_unpacklo_epi8(rowBytes(pixels), _mm_setzero_si128()), palette);
+}
+#else
+static inline void putRow16(uint16_t* d, uint64_t pixels, uint16_t palette) {
+	for (unsigned k = 0; k < 16; k++) {
+		unsigned const colour = (unsigned) (pixels >> (k << 2)) & 15;
+		d[k] = colour ? (uint16_t) (palette | colour) : d[k];
+	}
+}
+static inline void putRow8(uint16_t* d, uint32_t pixels, uint16_t palette) {
+	for (unsigned k = 0; k < 8; k++) {
+		unsigned const colour = (pixels >> (k << 2)) & 15;
+		d[k] = colour ? (uint16_t) (palette | colour) : d[k];
+	}
+}
+#endif
+
 // A row's pixels in the other order (flipped horizontally).
 static inline uint64_t mirrorRow(uint64_t row) {
 	row = __builtin_bswap64(row);
@@ -556,15 +614,22 @@ static void drawSprites(struct NeoPainter* p, const struct NeoLine* l, unsigned 
 		if (x + count <= 0x200) {
 			uint16_t* const d = lineBuffer + x;
 			if (count == 16) {
-				for (unsigned k = 0; k < 16; k++) {
-					unsigned const colour = (unsigned) (pixels >> (k << 2)) & 15;
-					d[k] = colour ? (uint16_t) (palette | colour) : d[k];
-				}
+				putRow16(d, pixels, palette);
 			} else {
+#if defined(__ARM_NEON) && defined(__aarch64__)
+				// The kept pixels picked by a table lookup into the first `count` bytes, the rest made clear
+				// (so the 16 written past them are what was there: the line has room for them).
+				static const uint8_t lanes[16] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15};
+				uint8x16_t const kept = vandq_u8(vqtbl1q_u8(rowBytes(pixels), vld1q_u8(keep)),
+					vcltq_u8(vld1q_u8(lanes), vdupq_n_u8((uint8_t) count)));
+				putEight(d, vget_low_u8(kept), palette);
+				putEight(d + 8, vget_high_u8(kept), palette);
+#else
 				for (unsigned k = 0; k < count; k++) {
 					unsigned const colour = (unsigned) (pixels >> (keep[k] << 2)) & 15;
 					d[k] = colour ? (uint16_t) (palette | colour) : d[k];
 				}
+#endif
 			}
 		} else {
 			for (unsigned k = 0; k < count; k++) {
@@ -629,16 +694,13 @@ static void drawFix(struct NeoPainter* p, const struct NeoLine* l, unsigned line
 			continue;
 		}
 		uint16_t const palette = (uint16_t) ((entry >> 12) << 4);
-		for (int k = 0; k < 4; k++) {
-			uint8_t const pair = gfx[(at + columns[k]) & mask];
-			if (pair & 0x0f) {
-				out[0] = palette | (pair & 0x0f);
-			}
-			if (pair & 0xf0) {
-				out[1] = palette | (pair >> 4);
-			}
-			out += 2;
+		// The row's four bytes, two pixels each (low nibble on the left), from its columns in the tile.
+		uint32_t const pixels = (uint32_t) gfx[(at + columns[0]) & mask] | (uint32_t) gfx[(at + columns[1]) & mask] << 8 |
+			(uint32_t) gfx[(at + columns[2]) & mask] << 16 | (uint32_t) gfx[(at + columns[3]) & mask] << 24;
+		if (pixels) {
+			putRow8(out, pixels, palette);
 		}
+		out += 8;
 	}
 }
 

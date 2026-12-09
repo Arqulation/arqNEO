@@ -351,7 +351,7 @@ struct NeoPainter {
 	bool chainsStale;                // a sprite's control word written since the chains were made
 	unsigned chainCount;
 	struct NeoChain chains[382];
-	uint16_t lineBuffer[0x200];
+	uint16_t lineBuffer[0x200 + 16];  // (16 past its end, as a shrunk sprite's row is written 16 at a time)
 	uint16_t beyond[2][382];         // with no sprite limit, each list's sprites past its 96 (neoVideoOptions)
 	unsigned beyondCount[2];
 };

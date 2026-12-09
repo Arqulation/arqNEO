@@ -605,6 +605,53 @@ static void makeKernel(void) {
 	}
 }
 
+// A phase's 16 taps over the 16 stereo samples at s (left and right apart), several at a time: NEON on ARM,
+// SSE2 on x86-64. The sums are the same as one at a time (whole numbers).
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+static inline int32_t sumFour(int32x4_t v) {
+	int32x2_t const t = vadd_s32(vget_low_s32(v), vget_high_s32(v));
+	return vget_lane_s32(vpadd_s32(t, t), 0);
+}
+static inline void filterStereo(const int16_t* s, const int16_t* h, int32_t* left, int32_t* right) {
+	int16x8x2_t const a = vld2q_s16(s), b = vld2q_s16(s + 16);  // samples 0-7 and 8-15
+	int16x8_t const h0 = vld1q_s16(h), h1 = vld1q_s16(h + 8);
+	int32x4_t l = vmull_s16(vget_low_s16(a.val[0]), vget_low_s16(h0));
+	l = vmlal_s16(l, vget_high_s16(a.val[0]), vget_high_s16(h0));
+	l = vmlal_s16(l, vget_low_s16(b.val[0]), vget_low_s16(h1));
+	l = vmlal_s16(l, vget_high_s16(b.val[0]), vget_high_s16(h1));
+	int32x4_t r = vmull_s16(vget_low_s16(a.val[1]), vget_low_s16(h0));
+	r = vmlal_s16(r, vget_high_s16(a.val[1]), vget_high_s16(h0));
+	r = vmlal_s16(r, vget_low_s16(b.val[1]), vget_low_s16(h1));
+	r = vmlal_s16(r, vget_high_s16(b.val[1]), vget_high_s16(h1));
+	*left = sumFour(l);
+	*right = sumFour(r);
+}
+#define FILTER_STEREO 1
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+static inline int32_t sumFour(__m128i v) {
+	v = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0x4e));
+	v = _mm_add_epi32(v, _mm_shuffle_epi32(v, 0xb1));
+	return _mm_cvtsi128_si32(v);
+}
+// Eight samples' lefts (low halves) or rights, from two loads of four stereo samples.
+static inline __m128i lefts(__m128i a, __m128i b) {
+	return _mm_packs_epi32(_mm_srai_epi32(_mm_slli_epi32(a, 16), 16), _mm_srai_epi32(_mm_slli_epi32(b, 16), 16));
+}
+static inline __m128i rights(__m128i a, __m128i b) {
+	return _mm_packs_epi32(_mm_srai_epi32(a, 16), _mm_srai_epi32(b, 16));
+}
+static inline void filterStereo(const int16_t* s, const int16_t* h, int32_t* left, int32_t* right) {
+	__m128i const v0 = _mm_loadu_si128((const __m128i*) s), v1 = _mm_loadu_si128((const __m128i*) (s + 8));
+	__m128i const v2 = _mm_loadu_si128((const __m128i*) (s + 16)), v3 = _mm_loadu_si128((const __m128i*) (s + 24));
+	__m128i const h0 = _mm_loadu_si128((const __m128i*) h), h1 = _mm_loadu_si128((const __m128i*) (h + 8));
+	*left = sumFour(_mm_add_epi32(_mm_madd_epi16(lefts(v0, v1), h0), _mm_madd_epi16(lefts(v2, v3), h1)));
+	*right = sumFour(_mm_add_epi32(_mm_madd_epi16(rights(v0, v1), h0), _mm_madd_epi16(rights(v2, v3), h1)));
+}
+#define FILTER_STEREO 1
+#endif
+
 static inline int16_t ringSample(uint64_t k, int channel) {
 	return neoCd.audio[(k & (NEO_CD_AUDIO_RING - 1)) * 2 + (unsigned) channel];
 }
@@ -625,6 +672,12 @@ void neoCdMixAudio(int16_t* out, unsigned count, uint64_t first) {
 		uint64_t const base = whole - AUDIO_LATENCY - (TAPS / 2 - 1);
 		const int16_t* const h = kernel[phase];
 		int32_t left = 0, right = 0;
+#ifdef FILTER_STEREO
+		unsigned const at = (unsigned) (base & (NEO_CD_AUDIO_RING - 1));
+		if (TAPS == 16 && at + TAPS <= NEO_CD_AUDIO_RING) {
+			filterStereo(&neoCd.audio[at * 2], h, &left, &right);  // (not across the ring's end)
+		} else
+#endif
 		for (int k = 0; k < TAPS; k++) {
 			left += ringSample(base + (uint64_t) k, 0) * h[k];
 			right += ringSample(base + (uint64_t) k, 1) * h[k];
