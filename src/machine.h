@@ -180,6 +180,7 @@ struct NeoRoms {
 	bool cd;                                // a Neo Geo CD (then aes too: its ports and video are the AES's)
 };
 extern struct NeoRoms neoRoms;
+extern unsigned neoMuted;  // neoSoundMute's NEO_MUTE_*
 
 static inline uint16_t neoRomWord(const uint8_t* rom, uint32_t size, uint32_t at, uint16_t open) {
 	if (rom && at + 2 <= size) {

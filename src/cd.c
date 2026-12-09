@@ -630,7 +630,8 @@ void neoCdMixAudio(int16_t* out, unsigned count, uint64_t first) {
 			right += ringSample(base + (uint64_t) k, 1) * h[k];
 		}
 		for (int c = 0; c < 2; c++) {
-			int32_t const v = out[2 * i + (unsigned) c] + (int32_t) (((int64_t) (c ? right : left) * CD_LEVEL + (1 << 24)) >> 25);
+			int32_t const level = neoMuted & NEO_MUTE_CD ? 0 : CD_LEVEL;
+			int32_t const v = out[2 * i + (unsigned) c] + (int32_t) (((int64_t) (c ? right : left) * level + (1 << 24)) >> 25);
 			out[2 * i + (unsigned) c] = (int16_t) (v < -32768 ? -32768 : v > 32767 ? 32767 : v);
 		}
 		last = base;

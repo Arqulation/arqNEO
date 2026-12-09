@@ -69,7 +69,8 @@ own BIOS can't share a board.
   Besides: the 68000's clock (12 MHz by default, up to three times that, against slowdown), the
   borders cropped (the 8 blank columns at each side, and 8 lines top and bottom), turbo buttons and
   their rate, button combos, high scores, and in Advanced the sprite limit (the hardware's 96 a line,
-  or none) and the sprites and fix layer each shown or hidden.
+  or none), the sprites and fix layer each shown or hidden, and the sound's parts (FM, SSG, ADPCM-A,
+  ADPCM-B, the CD's audio) each in the mix or left out.
 - **Controls**: the RetroPad's B, A, Y and X are the Neo Geo's A, B, C and D; Select is a coin on the
   MVS and Select on the AES; L2 is the MVS's service coin and R2 its test button. The four-player
   board takes four pads; the mahjong panel the keyboard (A-N, Left Alt Pon, Space Chi, Left Ctrl Kan,

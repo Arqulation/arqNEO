@@ -125,6 +125,21 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 	{ "arq_neo_layer_fix", "Show Fix Layer", NULL,
 		"Off hides the fix layer, the text and scores in front.",
 		NULL, "advanced", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_sound_fm", "FM Channels", NULL,
+		"Off leaves the YM2610's four FM channels out of the mix: the music's synthesised parts.",
+		NULL, "advanced", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_sound_ssg", "SSG Channels", NULL,
+		"Off leaves the YM2610's three square wave channels out of the mix.",
+		NULL, "advanced", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_sound_adpcm_a", "ADPCM-A Channels", NULL,
+		"Off leaves the six sample channels out of the mix: most voices and sound effects.",
+		NULL, "advanced", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_sound_adpcm_b", "ADPCM-B Channel", NULL,
+		"Off leaves the sample channel some games play music on out of the mix.",
+		NULL, "advanced", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
+	{ "arq_neo_sound_cd", "CD Audio", NULL,
+		"Off leaves the Neo Geo CD's disc audio out of the mix.",
+		NULL, "advanced", { { "enabled", "On" }, { "disabled", "Off" }, { NULL, NULL } }, "enabled" },
 	{ NULL, NULL, NULL, NULL, NULL, NULL, { { NULL, NULL } }, NULL },
 };
 
@@ -134,7 +149,7 @@ static struct retro_core_option_v2_category categories[] = {
 	{ "video", "Video", "The picture's borders." },
 	{ "input", "Input", "Turbo buttons and button combos." },
 	{ "media", "Media and Saves", "The Neo Geo CD's drive, the memory card and high scores." },
-	{ "advanced", "Advanced", "The sprite limit and the layers." },
+	{ "advanced", "Advanced", "The sprite limit, and the picture's layers and the sound's channels each on or off." },
 	{ NULL, NULL, NULL },
 };
 
@@ -180,8 +195,11 @@ static bool showOptions(void) {
 		} else if (!strcmp(d->key, "arq_neo_turbo_rate")) {
 			show = !optionIs(environ_cb, "arq_neo_turbo", "disabled");
 		} else if (!strcmp(d->key, "arq_neo_cpu_clock") || !strcmp(d->key, "arq_neo_crop") || !strcmp(d->key, "arq_neo_turbo")
-			|| !strcmp(d->key, "arq_neo_macros") || !strncmp(d->key, "arq_neo_layer_", 14) || !strcmp(d->key, "arq_neo_sprite_limit")) {
+			|| !strcmp(d->key, "arq_neo_macros") || !strncmp(d->key, "arq_neo_layer_", 14) || !strcmp(d->key, "arq_neo_sprite_limit")
+			|| (strncmp(d->key, "arq_neo_sound_", 14) == 0 && strcmp(d->key, "arq_neo_sound_cd"))) {
 			show = true;
+		} else if (!strcmp(d->key, "arq_neo_sound_cd")) {
+			show = !loaded || disc;
 		} else if (loaded && disc) {
 			show = false;  // the cartridge systems'
 		} else if (!strcmp(d->key, "arq_neo_bios_mvs") || !strcmp(d->key, "arq_neo_free_play") || !strncmp(d->key, "arq_neo_dip_", 12)) {
@@ -463,12 +481,26 @@ static void setMode(void) {
 	neoSetMode(mode, !optionIs(environ_cb, "arq_neo_threads", "disabled"));
 }
 
-// The CPU clock, the sprite limit and the layers.
+// The CPU clock, the sprite limit, the layers and the sound's channels.
 static void setSpeedAndLayers(void) {
 	const char* const clock = optionValue(environ_cb, "arq_neo_cpu_clock");
 	neoCpuSpeed(clock ? (unsigned) atoi(clock) : 100);
 	neoVideoOptions(optionIs(environ_cb, "arq_neo_sprite_limit", "none"), optionIs(environ_cb, "arq_neo_layer_sprites", "disabled"),
 		optionIs(environ_cb, "arq_neo_layer_fix", "disabled"));
+	static const struct {
+		const char* key;
+		unsigned bit;
+	} channels[] = {
+		{"arq_neo_sound_fm", NEO_MUTE_FM}, {"arq_neo_sound_ssg", NEO_MUTE_SSG}, {"arq_neo_sound_adpcm_a", NEO_MUTE_ADPCM_A},
+		{"arq_neo_sound_adpcm_b", NEO_MUTE_ADPCM_B}, {"arq_neo_sound_cd", NEO_MUTE_CD},
+	};
+	unsigned mute = 0;
+	for (size_t i = 0; i < sizeof(channels) / sizeof(channels[0]); i++) {
+		if (optionIs(environ_cb, channels[i].key, "disabled")) {
+			mute |= channels[i].bit;
+		}
+	}
+	neoSoundMute(mute);
 }
 
 // The work RAM for achievements and cheat search: 64 KB at 0x100000, and on the Neo Geo CD the 2 MB of

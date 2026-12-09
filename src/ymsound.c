@@ -139,7 +139,16 @@ static int32_t ssgAverage(uint64_t from, uint64_t to) {
 		area += (int64_t) ym.ssgValue * (int64_t) (ym.ssgNext - t);
 		t = ym.ssgNext;
 		ssgStep();
-		ym.ssgValue = ssgOutput();
+		if ((ym.ssg[8] | ym.ssg[9] | ym.ssg[10]) & 0x1f) {
+			ym.ssgValue = ssgOutput();
+		} else {
+			// All three at a fixed level of 0: silence, without working it out; the envelope held at its
+			// end as ssgOutput holds it.
+			ym.ssgValue = 0;
+			if (((ym.ssg[13] & 1) | (~ym.ssg[13] >> 3 & 1)) && ym.envelopeState > 32) {
+				ym.envelopeState = 32;
+			}
+		}
 		ym.ssgNext += SSG_TICK;
 	}
 	area += (int64_t) ym.ssgValue * (int64_t) (to - t);
@@ -209,6 +218,9 @@ static bool aStep(int c) {
 }
 
 static void aOutput(int c, int32_t out[2]) {
+	if (!ym.aChannel[c].accumulator) {
+		return;  // silent, whatever the level
+	}
 	int const volume = ((ym.a[0x08 + c] & 0x1f) ^ 0x1f) + ((ym.a[0x01] & 0x3f) ^ 0x3f);
 	if (volume >= 63) {
 		return;
@@ -299,6 +311,9 @@ static void bStep(void) {
 }
 
 static void bOutput(int32_t out[2]) {
+	if (!(ym.bChannel.previous | ym.bChannel.accumulator)) {
+		return;  // silent
+	}
 	// Between its last two values, by how far it is to the next.
 	int32_t value = (int32_t) (((int64_t) ym.bChannel.previous * (0x10000 - ym.bChannel.position) +
 		(int64_t) ym.bChannel.accumulator * ym.bChannel.position) >> 16);
@@ -329,9 +344,19 @@ static void put(int32_t left, int32_t right) {
 	ym.bufferCount++;
 }
 
+// The parts left out of the mix (neoSoundMute); the CD's is read by neoCdMixAudio.
+unsigned neoMuted;
+
+void neoSoundMute(unsigned mask) {
+	neoMuted = mask;
+}
+
 static void sample(void) {
 	int32_t out[2];
 	neoOpnClockWide(&ym.fm, out);
+	if (__builtin_expect(neoMuted & NEO_MUTE_FM, 0)) {
+		out[0] = out[1] = 0;
+	}
 	// ADPCM-A steps with the FM envelope, every third sample.
 	if (ym.fm.envelope.divider == 0) {
 		for (int c = 0; c < 6; c++) {
@@ -346,13 +371,15 @@ static void sample(void) {
 	if ((live ^ neo.ym.eos) & 0x40) {
 		neo.ym.eos = (uint8_t) ((neo.ym.eos & ~0xc0) | live | live << 1);
 	}
-	for (int c = 0; c < 6; c++) {
+	for (int c = 0; c < 6 && !(neoMuted & NEO_MUTE_ADPCM_A); c++) {
 		aOutput(c, out);
 	}
-	bOutput(out);
+	if (!(neoMuted & NEO_MUTE_ADPCM_B)) {
+		bOutput(out);
+	}
 	int32_t const left = clamp16(out[0]), right = clamp16(out[1]);
 	uint64_t const at = ym.next * SAMPLE;
-	int32_t const ssg = ssgAverage(at - SAMPLE, at);
+	int32_t const ssg = neoMuted & NEO_MUTE_SSG ? (ssgAverage(at - SAMPLE, at), 0) : ssgAverage(at - SAMPLE, at);
 	put(clamp16((left * 98 + ssg * 73) / 100), clamp16((right * 98 + ssg * 73) / 100));
 	ym.next++;
 }

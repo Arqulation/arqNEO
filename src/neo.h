@@ -154,6 +154,9 @@ void neoCpuSpeed(unsigned percent);
 // Drawing: no limit of 96 sprites a line (the chip has one; past it sprites go missing, which some games
 // count on), and the sprites or the fix layer hidden. Kept across neoLoad; not in a save state.
 void neoVideoOptions(bool noSpriteLimit, bool hideSprites, bool hideFix);
+// The sound's parts left out of the mix (still played, so turning one back on is in step): NEO_MUTE_*.
+enum { NEO_MUTE_FM = 1, NEO_MUTE_SSG = 2, NEO_MUTE_ADPCM_A = 4, NEO_MUTE_ADPCM_B = 8, NEO_MUTE_CD = 16 };
+void neoSoundMute(unsigned mask);
 size_t neoStateSize(void);
 void neoStateSave(void* data);
 bool neoStateLoad(const void* data, size_t size);
