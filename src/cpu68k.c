@@ -184,4 +184,5 @@ void neo68kStateLoad(const uint8_t* data) {
 	memcpy(&level, data + sizeof(cpu.r), sizeof(level));
 	irqLevel = level;
 	memcpy(&lastBus, data + sizeof(cpu.r) + sizeof(level), sizeof(lastBus));
+	m68kLoaded();  // a crafted state's flags and masks brought into range; a saved one unchanged
 }

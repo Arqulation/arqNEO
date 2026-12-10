@@ -559,5 +559,6 @@ void neoYmStateSave(uint8_t* data) {
 
 void neoYmStateLoad(const uint8_t* data) {
 	memcpy(&ym, data, sizeof(ym));
+	neoOpnLoaded(&ym.fm);  // a crafted state's indices and counters brought into range; a saved one unchanged
 	ssgPending = 0;
 }

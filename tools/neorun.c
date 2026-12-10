@@ -38,7 +38,8 @@
 //   -z80log file    logs the Z80's memory writes (the clock, the address and the byte)
 //   -cdlog file     logs each command the Neo Geo CD's drive takes (the clock, the command's 5 bytes and
 //                   its answer's)
-//   -state n        saves a state after frame n, plays on, then loads it and plays the same frames
+//   -state n        saves a state after frame n, plays on, then loads it, saves it again (the same bytes,
+//                   or it's wrong) and plays the same frames
 //                   again: their pictures and sound must be the same
 //   -rtc when       sets the calendar: now (the host's local time, as MAME sets its own) or
 //                   YYYY-MM-DD-hh:mm:ss
@@ -453,6 +454,11 @@ int main(int argc, char** argv) {
 		// The state loaded and the same frames played again: the same picture and sound, or it's wrong.
 		uint32_t again = 0;
 		bool const ok = neoStateLoad(state, neoStateSize());
+		// Saved again at once, the state must be the same bytes: nothing lost or changed by loading it.
+		uint8_t* const resaved = malloc(neoStateSize());
+		neoStateSave(resaved);
+		printf("save, load, save: %s\n", !memcmp(state, resaved, neoStateSize()) ? "the same bytes" : "DIFFERENT bytes");
+		free(resaved);
 		for (long f = stateAt + 1; ok && f <= frames; f++) {
 			setInput(presses, pressCount, f);
 			neoRunFrame();

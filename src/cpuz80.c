@@ -217,5 +217,6 @@ void neoZ80StateSave(uint8_t* data) {
 void neoZ80StateLoad(const uint8_t* data) {
 	memcpy(&cpu, data, sizeof(cpu));
 	z80UnpackFlags();
+	z80Loaded();  // a crafted state's flags, prefix and mode brought into range; a saved one unchanged
 	neoZ80Map();
 }
