@@ -401,7 +401,7 @@ static bool loadLoose(struct NeoGame* g, const char* path) {
 	for (mz_uint i = 0; i < members && count < 64; i++) {
 		mz_zip_archive_file_stat st;
 		unsigned number = 0;
-		if (!mz_zip_reader_file_stat(&zip.zip, i, &st) || st.m_is_directory || !st.m_uncomp_size || st.m_uncomp_size > 0x8000000) {
+		if (!mz_zip_reader_file_stat(&zip.zip, i, &st) || st.m_is_directory || !st.m_uncomp_size || st.m_uncomp_size > NEO_PART_MAX) {
 			continue;
 		}
 		char const part = filePart(st.m_filename, &number);
@@ -410,15 +410,26 @@ static bool loadLoose(struct NeoGame* g, const char* path) {
 		}
 	}
 	qsort(files, (size_t) count, sizeof(files[0]), byPart);
-	uint32_t total[128] = {0};
+	// Each kind's files summed in 64 bits (64 files of up to 128 MB don't fit in 32), and no kind more
+	// than 128 MB, the most any cartridge has (the C ROMs, a sprite's number being 20 bits): so every
+	// size and place below fits in 32 bits.
+	uint64_t sum[128] = {0};
 	int cFiles = 0;
 	for (int i = 0; i < count; i++) {
-		total[(unsigned char) files[i].part] += files[i].size;
+		sum[(unsigned char) files[i].part] += files[i].size;
 		cFiles += files[i].part == 'c';
 	}
-	if (!total['p'] || !total['m'] || !total['c'] || cFiles % 2) {
+	if (!sum['p'] || !sum['m'] || !sum['c'] || cFiles % 2) {
 		neoZipClose(&zip);
 		return fail(g, "its files aren't a Neo Geo cartridge's (by their names: P, M and pairs of C ROMs, with S and V)");
+	}
+	uint32_t total[128] = {0};
+	for (int k = 0; k < 128; k++) {
+		if (sum[k] > NEO_PART_MAX) {
+			neoZipClose(&zip);
+			return fail(g, "its files are more than a Neo Geo cartridge holds (over 128 MB of one kind)");
+		}
+		total[k] = (uint32_t) sum[k];
 	}
 	static const struct {
 		char part;

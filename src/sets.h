@@ -30,6 +30,10 @@ enum NeoRegion {
 	NEO_REGIONS
 };
 
+// The most of one kind of ROM a cartridge has, and so the largest region: 128 MB (the C ROMs', a
+// sprite's tile number being 20 bits). A set loaded by its files' names is held to it.
+enum { NEO_PART_MAX = 0x8000000 };
+
 enum NeoStepOp {
 	NEO_STEP_REGION,    // a region of `length` bytes, filled with `flags`
 	NEO_STEP_LOAD,      // `length` bytes of a file (of `fileSize` bytes in all) into the last region made
