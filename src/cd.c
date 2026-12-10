@@ -890,6 +890,25 @@ static void linkReset(void) {
 	neoCd.drive.strobe = 1;
 }
 
+// What a state's neoCd indexes with kept inside what it indexes, as the registers' writes keep it; a
+// saved state is unchanged. A sector past 2^30 (thousands of hours past any disc's end) would be
+// negative to the disc's reader: the lead-out instead.
+void neoCdLoaded(void) {
+	neoCd.area &= 7;
+	neoCd.spriteBank &= 3;
+	neoCd.pcmBank &= 1;
+	neoCd.cdc.pointer &= 15;
+	if (neoCd.drive.commandAt >= 10) {
+		neoCd.drive.commandAt = 0;
+	}
+	if (neoCd.drive.responseAt >= 10) {
+		neoCd.drive.responseAt = 9;
+	}
+	if (neoCd.drive.lba >= 0x40000000u) {
+		neoCd.drive.lba = leadout;
+	}
+}
+
 void neoCdTick(void) {
 	neoCd.drive.lastTick = neoCd.drive.nextTick;
 	if (neoCd.drive.status == STATUS_PLAY && (neoCd.drive.data || neoCd.drive.audio)) {

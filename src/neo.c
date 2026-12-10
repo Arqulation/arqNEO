@@ -1467,6 +1467,45 @@ void neoStateSave(void* data) {
 	memcpy(p, &neoCd, cdSize());
 }
 
+// What a state's machine indexes memory with kept inside it, whatever the file says, as the board's
+// own writes keep it; a saved state is unchanged. A program bank past the end of every program reads
+// nothing wherever it is, so one further on is put at the end of the largest (no sum with it wraps).
+static void cartLoaded(struct NeoCartRegs* c) {
+	if (c->overlay > 2) {
+		c->overlay = 0;
+	}
+	if (c->special != 0x700000 && c->special != 0x800000) {
+		c->special = 0;
+	}
+}
+
+static void machineLoaded(void) {
+	if (neo.line >= NEO_RESTART_END) {
+		neo.line = 0;
+	}
+	if (neo.lineBefore >= NEO_RESTART_END) {
+		neo.lineBefore = 0;
+	}
+	cartLoaded(&neo.cart);
+	if (neo.bankBase > NEO_PART_MAX) {
+		neo.bankBase = NEO_PART_MAX;
+	}
+	for (int s = 0; s < NEO_SLOTS_MAX; s++) {
+		cartLoaded(&neo.parked[s].regs);
+		if (neo.parked[s].bankBase > NEO_PART_MAX) {
+			neo.parked[s].bankBase = NEO_PART_MAX;
+		}
+	}
+	neo.cardBank &= 7;
+	neo.ym.address &= 0x1ff;
+	if (neo.lspc.vramAddress & 0x8000) {
+		neo.lspc.vramAddress &= 0x87ff;
+	}
+	if (neo.rtc.tpRate && !neo.rtc.tpPer) {
+		neo.rtc.tpPer = 1;
+	}
+}
+
 bool neoStateLoad(const void* data, size_t size) {
 	const uint8_t* p = data;
 	if (!loaded || size < neoStateSize() || memcmp(p, tag(), sizeof(stateTag))) {
@@ -1482,8 +1521,11 @@ bool neoStateLoad(const void* data, size_t size) {
 	neoPictureFence();  // the lines given read the memory a state changes
 	memcpy(&neo, p, machineSize());
 	p += machineSize();
+	machineLoaded();
 	if (!neoRoms.cd) {
 		pickSlot(neo.slot);
+	} else {
+		neo.lspc.fixBanks = NEO_FIX_BANKS_NONE;  // the board's, not the state's
 	}
 	neo68kStateLoad(p);
 	p += neo68kStateSize();
@@ -1501,6 +1543,9 @@ bool neoStateLoad(const void* data, size_t size) {
 		neoCartStateLoad(chipState[neo.slot]);
 	}
 	memcpy(&neoCd, p, cdSize());
+	if (neoRoms.cd) {
+		neoCdLoaded();
+	}
 	mapSlot();
 	neoLspcRefresh();
 	neoIrqUpdate();

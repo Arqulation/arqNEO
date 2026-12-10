@@ -560,5 +560,23 @@ void neoYmStateSave(uint8_t* data) {
 void neoYmStateLoad(const uint8_t* data) {
 	memcpy(&ym, data, sizeof(ym));
 	neoOpnLoaded(&ym.fm);  // a crafted state's indices and counters brought into range; a saved one unchanged
+	// And the ADPCM channels' and the samples' the same way: what indexes a table or the buffer, or
+	// would overflow a sum, kept to what decoding makes.
+	for (int c = 0; c < 6; c++) {
+		ym.aChannel[c].nibble &= 1;
+		ym.aChannel[c].accumulator &= 0xfff;
+		if (ym.aChannel[c].step < 0 || ym.aChannel[c].step > 48) {
+			ym.aChannel[c].step = 0;
+		}
+	}
+	ym.bChannel.nibble &= 1;
+	ym.bChannel.accumulator = clamp16(ym.bChannel.accumulator);
+	ym.bChannel.previous = clamp16(ym.bChannel.previous);
+	if (ym.bChannel.step < 0 || ym.bChannel.step > 24576) {
+		ym.bChannel.step = 127;
+	}
+	if (ym.bufferCount > BUFFER) {
+		ym.bufferCount = BUFFER;
+	}
 	ssgPending = 0;
 }

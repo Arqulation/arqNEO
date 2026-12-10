@@ -299,6 +299,7 @@ bool neoCdSoundCommand(uint8_t command);    // 0x320000: false if the Z80 can't 
 void neoCdMixAudio(int16_t* out, unsigned count, uint64_t first);  // CD audio added to the YM2610's samples
 bool neoCdZ80Held(void);
 void neoCdMapProgram(void);                 // pages 0x000000-0x1fffff
+void neoCdLoaded(void);                     // after a state's neoCd is copied: its indices brought into range
 
 // src/cpu68k.c
 void neo68kPower(void);
