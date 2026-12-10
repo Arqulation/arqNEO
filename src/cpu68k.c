@@ -61,13 +61,13 @@ static inline void iack(void) {
 	}
 }
 
-// The 68000's clock against the board's (neoCpuSpeed): 100 percent, its 12 MHz, unless overclocked,
-// when its clocks take that much less of the master clock's time (the remainder carried on).
+// The 68000's clock against the board's (neoCpuSpeed): 100 percent, its 12 MHz, unless changed (25 to
+// 400), when its clocks take that much less or more of the master clock's time (the remainder carried on).
 static unsigned speed = 100;
 static uint64_t speedCarry;
 
 void neoCpuSpeed(unsigned percent) {
-	speed = percent < 100 ? 100 : percent;
+	speed = percent < 25 ? 25 : percent > 400 ? 400 : percent;
 	speedCarry = 0;
 }
 

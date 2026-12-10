@@ -42,10 +42,14 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"sound, frame for frame. Saved states load in any mode.",
 		NULL, "system", { { "fast", "Fast" }, { "balanced", "Balanced" }, { "exact", "Exact" }, { NULL, NULL } }, "fast" },
 	{ "arq_neo_cpu_clock", "CPU Clock", NULL,
-		"The 68000 run faster than the hardware's 12 MHz, which takes away slowdown; some games then run too "
-		"fast or go wrong.",
-		NULL, "system", { { "100", "12 MHz (Hardware)" }, { "150", "18 MHz (150%)" }, { "200", "24 MHz (200%)" },
-			{ "300", "36 MHz (300%)" }, { NULL, NULL } }, "100" },
+		"The 68000 run slower or faster than the hardware's 12 MHz, from 25% to 400%. Faster takes away "
+		"slowdown, slower adds it; some games then run too fast or too slow, or go wrong.",
+		NULL, "system", { { "25", "3 MHz (25%)" }, { "50", "6 MHz (50%)" }, { "75", "9 MHz (75%)" },
+			{ "100", "12 MHz (Hardware)" }, { "125", "15 MHz (125%)" }, { "150", "18 MHz (150%)" },
+			{ "175", "21 MHz (175%)" }, { "200", "24 MHz (200%)" }, { "225", "27 MHz (225%)" },
+			{ "250", "30 MHz (250%)" }, { "275", "33 MHz (275%)" }, { "300", "36 MHz (300%)" },
+			{ "325", "39 MHz (325%)" }, { "350", "42 MHz (350%)" }, { "375", "45 MHz (375%)" },
+			{ "400", "48 MHz (400%)" }, { NULL, NULL } }, "100" },
 	{ "arq_neo_system", "System", NULL,
 		"The arcade board, with coins and its BIOS's settings, or the home console. A disc always plays on the "
 		"Neo Geo CD. Applies on Restart.",

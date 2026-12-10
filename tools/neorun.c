@@ -4,7 +4,7 @@
 
 // neorun runs a cartridge or a disc without a frontend:
 //
-//   neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n]
+//   neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n] [-clock n]
 //          [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] [-ppm prefix] [-every n]
 //          [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file]
 //          [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-mame] [-press keys@from-to]...
@@ -22,6 +22,7 @@
 //                   the CDZ with the Universe BIOS
 //   -region r       the Neo Geo CD's nationality: Japan, the USA (the default) or Europe
 //   -cdspeed n      the Neo Geo CD's drive reads data n times faster than its own
+//   -clock n        the 68000 at n percent of its 12 MHz (25 to 400)
 //   -mode m         how the board runs: exact (the default), balanced, fast (the picture on a thread of
 //                   its own) or fast1 (Fast on one thread)
 //   -time           prints how long the frames took and how many that is a second
@@ -249,7 +250,7 @@ static void writePpm(const char* path) {
 }
 
 int main(int argc, char** argv) {
-	static const char usage[] = "usage: neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n] [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] "
+	static const char usage[] = "usage: neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n] [-clock n] [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] "
 		"[-ppm prefix] [-every n] [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file] [-state frame] "
 		"[-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-mame] [-press keys@from-to]... game.zip|game.neo|slots.mvs|disc\n";
 	long frames = 0, every = 0, stateAt = 0;
@@ -292,6 +293,8 @@ int main(int argc, char** argv) {
 			neoSetMode(!strcmp(m, "exact") ? NEO_MODE_EXACT : !strcmp(m, "balanced") ? NEO_MODE_BALANCED : NEO_MODE_FAST, strcmp(m, "fast1") != 0);
 		} else if (!strcmp(argv[i], "-cdspeed") && i + 1 < argc) {
 			neoCdSpeed((unsigned) strtoul(argv[++i], NULL, 0));
+		} else if (!strcmp(argv[i], "-clock") && i + 1 < argc) {
+			neoCpuSpeed((unsigned) strtoul(argv[++i], NULL, 0));
 		} else if (!strcmp(argv[i], "-system") && i + 1 < argc) {
 			config.systemFolder = argv[++i];
 		} else if (!strcmp(argv[i], "-q")) {
