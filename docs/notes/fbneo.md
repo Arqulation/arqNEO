@@ -13,3 +13,14 @@ stays bit-exact to its own Exact mode, and keeps its per-line design.
 | Final colours | Written straight to the picture from a palette made when it changes | The same through the pen table, after the line's layers are done |
 | Lines a call | The whole picture, or a slice between raster effects | One line, as the LSPC does |
 | Sprite limit | Not kept | Kept (an option lifts it) |
+
+## RetroAchievements
+
+Read for how achievements see the machine's memory; again nothing is taken from its code.
+
+| | What FinalBurn Neo gives the frontend | arqNEO |
+|---|---|---|
+| Cartridge systems (MVS, AES, the PCBs) | The 64 KB of work RAM (0x100000-0x10ffff) as `RETRO_MEMORY_SYSTEM_RAM`, and no memory map. rcheevos has no regions for its Arcade console, so it reads that buffer as it is | The same 64 KB as `RETRO_MEMORY_SYSTEM_RAM`. Its memory map (one entry at 0x100000) is passed over by rcheevos for Arcade |
+| Byte order | 16-bit words in the host's order, as its 68000 interface keeps all mapped memory: the byte at an even address is the second byte of its word on a little-endian host | The same. Checked by running both cores on one set for 600 and 1800 frames: their buffers agree in layout (of the bytes either core had set, 28496 of 28934 equal as they are, against 19109 if one were byte-swapped), and the BIOS's variables at 0x10fd80, 0x10fd82 and 0x10fd83 are equal |
+| Neo Geo CD | No `SYSTEM_RAM`; a memory map with the 2 MB program RAM at 0 and the memory card at 0x800000 | A map with the 64 KB of work RAM at 0x100000 first and the 2 MB of program RAM at 0. rcheevos's Neo Geo CD console reads 0x100000-0x10ffff through the map, which both give the same bytes |
+| Saying achievements work | Doesn't call `RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS`; RetroArch assumes a core can | Calls it with true at load |

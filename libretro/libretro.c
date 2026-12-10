@@ -510,7 +510,8 @@ static void setSpeedAndLayers(void) {
 
 // The work RAM for achievements and cheat search: 64 KB at 0x100000, and on the Neo Geo CD the 2 MB of
 // program RAM around it, as the 68000 sees them. Words are in the host's order, as other 68000 cores keep
-// them.
+// them: the cartridge achievement sets were made with a core that gives the same 64 KB the same way, and
+// for the Neo Geo CD rcheevos looks up 0x100000-0x10ffff in the map (docs/notes/fbneo.md).
 static void setMemoryMap(void) {
 	static struct retro_memory_descriptor descriptors[2];
 	static struct retro_memory_map map = { descriptors, 0 };
@@ -564,6 +565,8 @@ bool retro_load_game(const struct retro_game_info* game) {
 	setDescriptors();
 	showOptions();
 	setMemoryMap();
+	bool achievements = true;
+	environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
 	readCrop();
 	if (!disc && neoGame.set && !optionIs(environ_cb, "arq_neo_hiscores", "disabled")) {
 		const char* saveFolder = NULL;
