@@ -11,6 +11,11 @@ set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
 set(CMAKE_C_EXTENSIONS ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+# Android: libraries aligned for 16 KB memory pages, which Android 15 devices with them need to load
+# them; they load on 4 KB devices as before.
+if(ANDROID)
+	add_link_options(-Wl,-z,max-page-size=16384)
+endif()
 
 set(ARQULATORS_TOOLS ON)
 add_subdirectory(arqulators)
@@ -37,6 +42,10 @@ target_link_libraries(neorun PRIVATE arq_neo)
 add_library(arq_neo_libretro SHARED libretro/libretro.c libretro/hiscore.c)
 target_link_libraries(arq_neo_libretro PRIVATE arq_neo arqulators-libretro)
 set_target_properties(arq_neo_libretro PROPERTIES PREFIX "" C_VISIBILITY_PRESET hidden)
+# RetroArch for Android lists cores by the _android ending.
+if(ANDROID)
+	set_target_properties(arq_neo_libretro PROPERTIES OUTPUT_NAME arq_neo_libretro_android)
+endif()
 target_link_options(arq_neo_libretro PRIVATE -Wl,--version-script=${ARQULATORS_LINK_SCRIPT} -Wl,--no-undefined)
 
 # The tests: the set table and the decryption's properties; and, given a folder of MAME's sets
