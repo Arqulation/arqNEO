@@ -7,7 +7,7 @@ set(APP_ACCENT Teal)
 set(APP_JAVA_PACKAGE org.arq_neo.app)
 set(APP_JAVA_CLASS Arq_neo)
 # Its version, and how it's built: the CMake option that turns it on, and its target.
-set(APP_VERSION 0.1)
+set(APP_VERSION 1.0)
 set(APP_BUILD_OPTION ARQ_NEO_APP)
 set(APP_BUILD_TARGET arq_neo-app)
 # For the desktop: what it is, and the files it opens.

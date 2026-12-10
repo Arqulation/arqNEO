@@ -15,7 +15,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define ARQ_NEO_VERSION "0.1"
+#define ARQ_NEO_VERSION "1.0"
 
 // The picture: 320x224 of a 384x264 field at a 6 MHz pixel clock (the 24 MHz crystal divided by 4).
 // The sound at the YM2610's own rate: its 8 MHz clock over 144.
