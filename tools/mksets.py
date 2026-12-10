@@ -36,6 +36,7 @@ import xml.etree.ElementTree as ET
 import zlib
 
 DRIVER = "src/mame/snk/neogeo.cpp"
+PCB_DRIVER = "src/mame/snk/neopcb.cpp"  # the JAMMA PCB sets: no slot, their board's chips on it
 SOFTWARE = "hash/neogeo.xml"
 
 # MAME's cartridge types by the CRC-32 of their names, with the name src/carts.h gives each: the chip and
@@ -58,12 +59,18 @@ CARTS = {
 	0x2d09db11: "BOOT_26", 0xbdf50ec7: "BOOT_27",
 }
 
+# The JAMMA PCB sets' boards, by the CRC-32 of the init function neopcb.cpp gives each.
+PCB_INITS = {0xf607c211: "PCB_268", 0xe95d7ef4: "PCB_269", 0xa715081d: "PCB_271"}
+
 # MAME's region tags, and arqNEO's (src/sets.h). None: a BIOS region, loaded from the BIOS's zip instead.
 REGIONS = {
 	"cslot1:maincpu": "NEO_R_P", "cslot1:fixed": "NEO_R_S", "cslot1:audiocpu": "NEO_R_M", "cslot1:audiocrypt": "NEO_R_MCRYPT",
 	"cslot1:ymsnd:adpcma": "NEO_R_V1", "cslot1:ymsnd:adpcmb": "NEO_R_V2", "cslot1:sprites": "NEO_R_C",
 	"mainbios": "NEO_R_SETBIOS", "mcu": "NEO_R_MCU", "cslot1:pld": "NEO_R_PLD", "cslot1:hd64180": "NEO_R_HD64180",
 	"audiobios": None, "fixedbios": None, "spritegen:zoomy": None,
+	# The PCB sets' (neopcb.cpp), whose memories are the board's own
+	"maincpu": "NEO_R_P", "fixed": "NEO_R_S", "audiocpu": "NEO_R_M", "audiocrypt": "NEO_R_MCRYPT",
+	"ymsnd:adpcma": "NEO_R_V1", "sprites": "NEO_R_C",
 }
 
 # How each load macro spreads a file: bytes at a time, reversed or not, bytes passed over after each group.
@@ -73,6 +80,7 @@ LOADS = {
 	"ROM_LOAD16_WORD_SWAP": (2, True, 0),
 	"ROM_LOAD32_BYTE": (1, False, 3),
 	"ROM_LOAD32_WORD_SWAP": (2, True, 2),
+	"ROM_LOAD32_WORD": (2, False, 2),
 }
 
 
@@ -376,17 +384,23 @@ def main():
 	if len(sys.argv) != 2:
 		sys.exit("usage: tools/mksets.py MAME_SOURCE > src/sets.inc")
 	text = strip_comments(open(os.path.join(sys.argv[1], DRIVER), encoding="utf-8").read())
+	pcb_text = strip_comments(open(os.path.join(sys.argv[1], PCB_DRIVER), encoding="utf-8").read())
 	defines = parse_defines(text)
+	pcb_defines = {**defines, **parse_defines(pcb_text)}
 	configs = machine_configs(text)
+	configs.update(machine_configs(pcb_text))
 	roms = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", text, re.S)}
-	games = re.findall(r"^GAME\(\s*[0-9?]+\s*,\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*,[^\n]*?,\s*(MACHINE_[A-Z_| ]+|0)\s*\)\s*$", text, re.M)
-	if len(games) != len(re.findall(r"^GAME\(", text, re.M)):
+	pcb_roms = {m.group(1): m.group(2) for m in re.finditer(r"ROM_START\(\s*(\w+)\s*\)(.*?)ROM_END", pcb_text, re.S)}
+	game_line = r"^GAME\(\s*[0-9?]+\s*,\s*(\w+)\s*,\s*(\w+)\s*,\s*(\w+)\s*,\s*\w+\s*,\s*\w+\s*,\s*(\w+)\s*,[^\n]*?,\s*(MACHINE_[A-Z_| ]+|0)\s*\)\s*$"
+	games = re.findall(game_line, text, re.M)
+	pcb_games = re.findall(game_line, pcb_text, re.M)
+	if len(games) != len(re.findall(r"^GAME\(", text, re.M)) or len(pcb_games) != len(re.findall(r"^GAME\(", pcb_text, re.M)):
 		sys.exit("mksets: a GAME line wasn't understood")
 
-	print("// Made by tools/mksets.py from MAME 0.289's neogeo.cpp and hash/neogeo.xml; edit the tool, not this.")
+	print("// Made by tools/mksets.py from MAME 0.289's neogeo.cpp, neopcb.cpp and hash/neogeo.xml; edit the tool, not this.")
 	print()
 	all_steps, sets = [], []
-	for name, parent, config, flags in games:
+	for name, parent, config, init, flags in games:
 		if config not in configs:
 			sys.exit("mksets: set %08x: unknown machine configuration" % crc(name))
 		cart, controls, set_flags = describe(config, configs)
@@ -401,8 +415,22 @@ def main():
 		all_steps += steps
 		sets.append((crc(name), 0 if parent == "neogeo" else crc(parent), cart, controls, sorted(set_flags), first, len(steps)))
 
-	# The software list's cartridges the driver doesn't have.
-	driver_sets = {g[0] for g in games}
+	# The JAMMA PCB sets: their board by their init function, their BIOS and controls their own.
+	for name, parent, config, init, flags in pcb_games:
+		if crc(init) not in PCB_INITS:
+			sys.exit("mksets: set %08x: unknown PCB init %08x" % (crc(name), crc(init)))
+		_, controls, set_flags = describe(config, configs)
+		if controls is None:
+			sys.exit("mksets: set %08x: no controls" % crc(name))
+		if "MACHINE_NOT_WORKING" in flags:
+			set_flags.add("NEO_SET_NOT_WORKING")
+		steps, _ = steps_of(name, flat_calls(pcb_roms[name], pcb_defines))
+		first = len(all_steps)
+		all_steps += steps
+		sets.append((crc(name), 0 if parent == "0" else crc(parent), PCB_INITS[crc(init)], controls, sorted(set_flags), first, len(steps)))
+
+	# The software list's cartridges the drivers don't have.
+	driver_sets = {g[0] for g in games} | {g[0] for g in pcb_games}
 	for software in ET.parse(os.path.join(sys.argv[1], SOFTWARE)).getroot().findall("software"):
 		name = software.get("name")
 		if name in driver_sets:

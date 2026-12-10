@@ -108,6 +108,26 @@ static void mapBackup(void) {
 	}
 }
 
+// A PCB's two BIOSes (neoCartDualBios), banked by DIP switch 3's line as MAME has it: switch on (the line
+// low, MAME's default) the second, Asia's; off the first, Japan's. Looked at as each frame starts.
+static const uint8_t* pcbBios;
+
+static void pickPcbBios(void) {
+	if (!pcbBios) {
+		return;
+	}
+	const uint8_t* const bios = pcbBios + ((neoInput.dip & 0x04) ? 0x20000 : 0);
+	if (bios == neoRoms.bios) {
+		return;
+	}
+	neoRoms.bios = bios;
+	neoRoms.biosSize = 0x20000;
+	for (unsigned p = 0xc0; p < 0xd0; p++) {
+		neoReadPage[p] = romPage(neoRoms.bios, neoRoms.biosSize, (p << 16) & (neoRoms.biosSize - 1));
+	}
+	memcpy(vectorPage, neoRoms.bios, 0x80);
+}
+
 static void mapPages(void) {
 	memset(neoReadPage, 0, sizeof(neoReadPage));
 	memset(neoWritePage, 0, sizeof(neoWritePage));
@@ -634,6 +654,9 @@ int neoControls(void) {
 uint8_t neoCabinetSwitches(void) {
 	if (neoRoms.aes) {
 		return 0;
+	}
+	if (neoCartDualBios(neoGame.cart)) {
+		return 1 << 2;  // as MAME has it, the switch on: the second BIOS
 	}
 	switch (controls) {
 	case NEO_CONTROLS_MAHJONG:
@@ -1177,13 +1200,20 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 	memset(&neoRoms, 0, sizeof(neoRoms));
 	neoRoms.aes = config->system == NEO_SYSTEM_AES;
 	pickControls();
+	pcbBios = NULL;
 	if (ownBios) {
 		neoRoms.bios = region(&neoGame, NEO_R_SETBIOS, &neoRoms.biosSize);
+		if (neoCartDualBios(neoGame.cart) && neoRoms.biosSize >= 0x40000) {
+			pcbBios = neoRoms.bios;
+			neoRoms.bios = pcbBios + ((neoCabinetSwitches() & 0x04) ? 0x20000 : 0);
+			neoRoms.biosSize = 0x20000;
+		}
 	} else {
 		neoRoms.bios = neoBios.rom;
 		neoRoms.biosSize = neoBios.romSize;
 	}
-	neoRoms.sm1 = neoRoms.aes ? NULL : neoBios.sm1;
+	// The PCBs have no Z80 BIOS: the game's sound program is always the Z80's.
+	neoRoms.sm1 = neoRoms.aes || neoCartPcb(neoGame.cart) ? NULL : neoBios.sm1;
 	neoRoms.sfix = neoRoms.aes ? NULL : neoBios.sfix;
 	neoRoms.sfixRows = neoRoms.sfix ? neoLspcFixRows(neoRoms.sfix, NEO_SFIX_SIZE) : NULL;
 	neoRoms.zoom = neoBios.zoom;
@@ -1224,6 +1254,7 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 void neoUnload(void) {
 	neoPictureStop();  // its lines read the ROMs freed here
 	loaded = false;
+	pcbBios = NULL;
 	for (int slot = 0; slot < NEO_SLOTS_MAX; slot++) {
 		free(slotRoms[slot].sRows);
 		neoGameFree(slotGame(slot));
@@ -1255,6 +1286,7 @@ void neoPower(void) {
 	if (!loaded) {
 		return;
 	}
+	pickPcbBios();
 	// The LSPC's counters start at the top of the vertical blank (line 240), as MAME's screen does:
 	// where they are at power is anyone's guess, and on a board they start again when /RESET lets go
 	// (restart). A frame ends there, so the first is a whole one.
@@ -1326,6 +1358,7 @@ void neoRunFrame(void) {
 	if (!loaded) {
 		return;
 	}
+	pickPcbBios();
 	frameFrom = neo.clock;
 	do {
 		neo68kRun();

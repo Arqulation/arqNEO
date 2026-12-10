@@ -83,7 +83,8 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		NULL, "system", { { "auto", "Automatic" }, { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "auto" },
 	{ "arq_neo_dip_mahjong", "Mahjong Panel Switch", NULL,
 		"The MVS's DIP switch 3: tells the BIOS the cabinet has a mahjong panel. Automatic sets it for the "
-		"mahjong games.",
+		"mahjong games. On the JAMMA PCBs with two BIOSes it picks the BIOS instead: on (as Automatic sets it) "
+		"Asia's, off Japan's.",
 		NULL, "system", { { "auto", "Automatic" }, { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "auto" },
 	{ "arq_neo_dip_freeze", "Freeze Switch", NULL,
 		"The MVS's DIP switch 8: holds the game still while on.",

@@ -21,6 +21,8 @@ REGIONS = {
 	":cslot1:maincpu": "P", ":cslot1:fixed": "S", ":cslot1:audiocpu": "M", ":cslot1:audiocrypt": "MCRYPT",
 	":cslot1:ymsnd:adpcma": "V1", ":cslot1:ymsnd:adpcmb": "V2", ":cslot1:sprites": "C", ":mainbios": "BIOS",
 	":mcu": "MCU", ":cslot1:pld": "PLD", ":cslot1:hd64180": "HD64180",
+	# The JAMMA PCB sets' (neopcb.cpp), whose memories are the board's own
+	":maincpu": "P", ":fixed": "S", ":audiocpu": "M", ":audiocrypt": "MCRYPT", ":ymsnd:adpcma": "V1", ":sprites": "C",
 }
 
 

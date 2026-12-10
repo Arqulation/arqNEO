@@ -265,7 +265,7 @@ static bool loadListed(struct NeoGame* g, const char* path) {
 			if (s->flags & NEO_ROM_BADDUMP) {
 				g->badDumps++;
 			}
-			biosLoaded |= s->op == NEO_STEP_BIOS;
+			biosLoaded |= s->op == NEO_STEP_BIOS || s->region == NEO_R_SETBIOS;
 		}
 			// The file's first bytes are spread as a continue spreads the next ones.
 			__attribute__((fallthrough));

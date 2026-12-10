@@ -25,22 +25,26 @@ struct Board {
 	int8_t scramble;   // the samples scrambled further, this kind; -1 for none
 	uint8_t program, programKind;
 	bool bootleg;
+	uint8_t pcb;       // a JAMMA PCB's scrambling on top: PCB_NONE, PCB_DUAL (games 268, 269, two BIOSes) or PCB_271
 };
 
-#define PLAIN(chip, number) {chip, number, 0, 0, false, false, 0, -1, PROGRAM_NONE, 0, false}
-#define CMC42(number, key) {"NEO-CMC42", number, 42, key, false, true, 0, -1, PROGRAM_NONE, 0, false}
-#define CMC50(number, key) {"NEO-CMC50", number, 50, key, true, true, 0, -1, PROGRAM_NONE, 0, false}
-#define SMA(number, cmc, key, kind) {"NEO-SMA", number, cmc, key, cmc == 50, true, 0, -1, PROGRAM_SMA, kind, false}
-#define PCM2(number, key, block, fix) {"NEO-PCM2", number, 50, key, true, fix, block, -1, PROGRAM_NONE, 0, false}
-#define K2K2(number, key, kind, swap, fix) {"NEO-PCM2", number, 50, key, true, fix, 0, swap, PROGRAM_BLOCKS, kind, false}
-#define PVC(number, key, kind, swap) {"NEO-PVC", number, 50, key, true, true, 0, swap, PROGRAM_PVC, kind, false}
-#define BOOT {"a bootleg board", 0, 0, 0, false, false, 0, -1, PROGRAM_NONE, 0, true}
+enum { PCB_NONE, PCB_DUAL, PCB_271 };
+
+#define PLAIN(chip, number) {chip, number, 0, 0, false, false, 0, -1, PROGRAM_NONE, 0, false, PCB_NONE}
+#define CMC42(number, key) {"NEO-CMC42", number, 42, key, false, true, 0, -1, PROGRAM_NONE, 0, false, PCB_NONE}
+#define CMC50(number, key) {"NEO-CMC50", number, 50, key, true, true, 0, -1, PROGRAM_NONE, 0, false, PCB_NONE}
+#define SMA(number, cmc, key, kind) {"NEO-SMA", number, cmc, key, cmc == 50, true, 0, -1, PROGRAM_SMA, kind, false, PCB_NONE}
+#define PCM2(number, key, block, fix) {"NEO-PCM2", number, 50, key, true, fix, block, -1, PROGRAM_NONE, 0, false, PCB_NONE}
+#define K2K2(number, key, kind, swap, fix) {"NEO-PCM2", number, 50, key, true, fix, 0, swap, PROGRAM_BLOCKS, kind, false, PCB_NONE}
+#define PVC(number, key, kind, swap) {"NEO-PVC", number, 50, key, true, true, 0, swap, PROGRAM_PVC, kind, false, PCB_NONE}
+#define PCB(number, key, kind, swap, pcb) {"NEO-PVC on a JAMMA PCB", number, 50, key, true, true, 0, swap, PROGRAM_PVC, kind, false, pcb}
+#define BOOT {"a bootleg board", 0, 0, 0, false, false, 0, -1, PROGRAM_NONE, 0, true, PCB_NONE}
 
 static const struct Board boards[NEO_CARTS] = {
 	[NEO_CART_ROM] = PLAIN("plain ROMs", 0),
 	[NEO_CART_ROM_RAM] = PLAIN("plain ROMs and battery RAM", 0),
 	[NEO_CART_CT0] = PLAIN("PRO-CT0", 0),
-	[NEO_CART_OVERLAY_242] = {"the overlay board", 242, 0, 0, false, false, 0, -1, PROGRAM_OVERLAY, 0, false},
+	[NEO_CART_OVERLAY_242] = {"the overlay board", 242, 0, 0, false, false, 0, -1, PROGRAM_OVERLAY, 0, false, PCB_NONE},
 	[NEO_CART_CHALLENGE_250] = PLAIN("the challenge board", 250),
 	[NEO_CART_CMC42_070] = CMC42(70, 0xbd),
 	[NEO_CART_CMC42_256] = CMC42(256, 0xad),
@@ -80,6 +84,9 @@ static const struct Board boards[NEO_CARTS] = {
 	[NEO_CART_BOOT_17] = BOOT, [NEO_CART_BOOT_18] = BOOT, [NEO_CART_BOOT_19] = BOOT, [NEO_CART_BOOT_20] = BOOT,
 	[NEO_CART_BOOT_21] = BOOT, [NEO_CART_BOOT_22] = BOOT, [NEO_CART_BOOT_23] = BOOT, [NEO_CART_BOOT_24] = BOOT,
 	[NEO_CART_BOOT_25] = BOOT, [NEO_CART_BOOT_26] = BOOT, [NEO_CART_BOOT_27] = BOOT,
+	[NEO_CART_PCB_268] = PCB(268, 0x19, 0, 2, PCB_DUAL),
+	[NEO_CART_PCB_269] = PCB(269, 0x57, 1, 3, PCB_DUAL),
+	[NEO_CART_PCB_271] = PCB(271, 0x9d, 4, 5, PCB_271),
 };
 
 struct NeoCartChips neoCartChips(int cart) {
@@ -121,6 +128,7 @@ struct NeoCartChips neoCartChips(int cart) {
 		break;
 	case NEO_CART_CMC50_257: case NEO_CART_SMA_257: case NEO_CART_K2K2_266: case NEO_CART_PVC_269:
 	case NEO_CART_PVC_271: case NEO_CART_PVC_271_AES: case NEO_CART_BOOT_04:
+	case NEO_CART_PCB_268: case NEO_CART_PCB_269: case NEO_CART_PCB_271:
 		c.fixBanks = NEO_FIX_BANKS_CELLS;
 		break;
 	default:
@@ -134,6 +142,8 @@ const char* neoCartName(int cart, char* text, size_t size) {
 		snprintf(text, size, "an unknown board");
 	} else if (boards[cart].bootleg) {
 		snprintf(text, size, "a bootleg board (BOOT_%02d)", cart - NEO_CART_BOOT_01 + 1);
+	} else if (boards[cart].pcb) {
+		snprintf(text, size, "%s (game %03u)", boards[cart].chip, boards[cart].number);
 	} else if (boards[cart].number) {
 		snprintf(text, size, "%s (cartridge %03u)", boards[cart].chip, boards[cart].number);
 	} else {
@@ -176,6 +186,12 @@ bool neoCartPrepare(struct NeoGame* g, char* problem, size_t n) {
 	default: break;
 	}
 	struct NeoRegionData* c = &g->region[NEO_R_C];
+	if (ok && b->pcb) {
+		ok = need(g, NEO_R_C, 4, problem, n) && neoPcbSprites(c->data, c->size, b->pcb == PCB_271);
+	}
+	if (ok && b->pcb == PCB_271) {
+		ok = need(g, NEO_R_SETBIOS, 0x80000, problem, n) && neoPcbBios(g->region[NEO_R_SETBIOS].data, g->region[NEO_R_SETBIOS].size);
+	}
 	if (ok && b->sprites) {
 		ok = need(g, NEO_R_C, 4, problem, n) && neoCmcSprites(c->data, c->size, b->sprites == 50, b->key);
 	}
@@ -183,11 +199,17 @@ bool neoCartPrepare(struct NeoGame* g, char* problem, size_t n) {
 		ok = need(g, NEO_R_MCRYPT, 0x80000, problem, n) && need(g, NEO_R_M, 0x90000, problem, n) &&
 			neoCmc50Sound(g->region[NEO_R_MCRYPT].data, g->region[NEO_R_M].data);
 	}
+	if (ok && b->pcb == PCB_271) {
+		neoPcbSound(g->region[NEO_R_M].data, 0x90000);
+	}
 	if (ok && b->fix) {
 		struct NeoRegionData* s = &g->region[NEO_R_S];
 		ok = need(g, NEO_R_S, 1, problem, n) && need(g, NEO_R_C, s->size, problem, n);
 		if (ok) {
 			neoCmcFix(c->data, c->size, s->data, s->size);
+			if (b->pcb) {
+				neoPcbFix(s->data, s->size, c->data, c->size, b->pcb == PCB_271);
+			}
 		}
 	}
 	struct NeoRegionData* v = &g->region[NEO_R_V1];

@@ -30,8 +30,15 @@ bool neoPcm2Scramble(uint8_t* v, uint32_t size, unsigned kind);
 bool neoSmaProgram(uint8_t* p, uint32_t size, unsigned kind);
 // The 2002 boards' program: its 512 KB blocks put back in order (kind 0-2).
 bool neoBlocksProgram(uint8_t* p, uint32_t size, unsigned kind);
-// NEO-PVC's program (kind 0-3).
+// NEO-PVC's program (kind 0-3; 4 the 2003 JAMMA PCB of game 271's).
 bool neoPvcProgram(uint8_t* p, uint32_t size, unsigned kind);
+// The JAMMA PCBs' scrambling on top of their chips' (MAME's neopcb.cpp): the sprites before NEO-CMC50's
+// decryption, the fix layer after it, the Z80's program (game 271's) after NEO-CMC50's, and game 271's
+// BIOS (host-order words). board271: game 271's PCB, else games 268 and 269's.
+bool neoPcbSprites(uint8_t* c, uint32_t size, bool board271);
+void neoPcbFix(uint8_t* s, uint32_t sSize, const uint8_t* c, uint32_t cSize, bool board271);
+void neoPcbSound(uint8_t* m, uint32_t size);
+bool neoPcbBios(uint8_t* bios, uint32_t size);
 // The overlay board's program: its first 1 MB's words shuffled with the second's, and the rest moved
 // down over the second; needs 6 MB.
 bool neoOverlayProgram(uint8_t* p, uint32_t size);

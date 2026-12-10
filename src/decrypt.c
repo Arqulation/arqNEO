@@ -3,7 +3,8 @@
  *
  * SPDX-License-Identifier: GPL-2.0-or-later
  * Ported from MAME 0.289's src/devices/bus/neogeo/prot_*.cpp: the CMC, PCM2, SMA and PVC chips' files and
- * those of the 2002 boards and the overlay board (BSD-3-Clause); see LICENSES/BSD-3-Clause-MAME.txt. */
+ * those of the 2002 boards and the overlay board; and its src/mame/snk/neopcb.cpp, the JAMMA PCBs' extra
+ * scrambling (BSD-3-Clause); see LICENSES/BSD-3-Clause-MAME.txt. */
 
 // What the later cartridges' chips do to their ROMs, undone once at load. The algorithms and their
 // constants are MAME's; what differs is that each board's constants are data here, picked by src/carts.c.
@@ -359,7 +360,7 @@ struct PvcKind {
 	bool nineMegabytes;
 };
 
-static const struct PvcKind pvcKinds[4] = {
+static const struct PvcKind pvcKinds[5] = {
 	{{0xc2, 0x4b, 0x74, 0xfd, 0x0b, 0x34, 0xeb, 0xd7, 0x10, 0x6d, 0xf9, 0xce, 0x5d, 0xd5, 0x61, 0x29, 0xf5, 0xbe, 0x0d, 0x82, 0x72,
 		0x45, 0x0f, 0x24, 0xb3, 0x34, 0x1b, 0x99, 0xea, 0x09, 0xf3, 0x03},
 		{0x36, 0x09, 0xb0, 0x64, 0x95, 0x0f, 0x90, 0x42, 0x6e, 0x0f, 0x30, 0xf6, 0xe5, 0x08, 0x30, 0x64, 0x08, 0x04, 0x00, 0x2f, 0x72,
@@ -380,10 +381,15 @@ static const struct PvcKind pvcKinds[4] = {
 		{0x2b, 0x09, 0xd0, 0x7f, 0x51, 0x0b, 0x10, 0x4c, 0x5b, 0x07, 0x70, 0x9d, 0x3e, 0x0b, 0xb0, 0xb6, 0x54, 0x09, 0xe0, 0xcc, 0x3d,
 			0x0d, 0x80, 0x99, 0x87, 0x03, 0x90, 0x82, 0xfe, 0x04, 0x20, 0x18},
 		{15, 14, 13, 12, 10, 11, 8, 9, 6, 7, 4, 5, 3, 2, 1, 0}, {7, 6, 5, 4, 1, 0, 3, 2}, 0x400, {6, 7, 4, 5, 0, 1, 2, 3}, true},
+	// The 2003 JAMMA PCB's: no xor on its first MB (MAME's has no such pass).
+	{{0},
+		{0xb4, 0x0f, 0x40, 0x6c, 0x38, 0x07, 0xd0, 0x3f, 0x53, 0x08, 0x80, 0xaa, 0xbe, 0x07, 0xc0, 0xfa, 0xd0, 0x08, 0x10, 0xd2, 0xf1,
+			0x03, 0x70, 0x7e, 0x87, 0x0b, 0x40, 0xf6, 0x2a, 0x0a, 0xe0, 0xf9},
+		{15, 14, 13, 12, 4, 5, 6, 7, 8, 9, 10, 11, 3, 2, 1, 0}, {7, 6, 5, 4, 1, 0, 3, 2}, 0x300, {4, 5, 6, 7, 1, 0, 3, 2}, true},
 };
 
 bool neoPvcProgram(uint8_t* rom, uint32_t size, unsigned kind) {
-	if (kind >= 4) {
+	if (kind >= sizeof(pvcKinds) / sizeof(pvcKinds[0])) {
 		return false;
 	}
 	const struct PvcKind* k = &pvcKinds[kind];
@@ -437,6 +443,123 @@ bool neoPvcProgram(uint8_t* rom, uint32_t size, unsigned kind) {
 		memcpy(&rom[0x100000], &buf[0x700000], 0x100000);
 		memcpy(&rom[0x200000], &buf[0x100000], 0x600000);
 	}
+	free(buf);
+	return true;
+}
+
+// ---- The JAMMA PCBs: scrambling on top of their chips' (MAME's neopcb.cpp)
+
+// The sprites, before NEO-CMC50 sees them: each byte xored, each longword's bits swapped, then the
+// longwords moved, gathered (the 2003 PCBs of games 268 and 269) or scattered (game 271's).
+bool neoPcbSprites(uint8_t* rom, uint32_t size, bool board271) {
+	static const uint8_t xorval[4] = {0x34, 0x21, 0xc4, 0xe9};
+	static const uint8_t bits[32] = {0x09, 0x0d, 0x13, 0x00, 0x17, 0x0f, 0x03, 0x05, 0x04, 0x0c, 0x11, 0x1e, 0x12, 0x15, 0x0b, 0x06,
+		0x1b, 0x0a, 0x1a, 0x1c, 0x14, 0x02, 0x0e, 0x1d, 0x18, 0x08, 0x01, 0x10, 0x19, 0x1f, 0x07, 0x16};
+	static const uint8_t gather[24] = {0x17, 0x16, 0x15, 0x04, 0x0b, 0x0e, 0x08, 0x0c, 0x10, 0x00, 0x0a, 0x13, 0x03, 0x06, 0x02, 0x07,
+		0x0d, 0x01, 0x11, 0x09, 0x14, 0x0f, 0x12, 0x05};
+	static const uint8_t scatter[24] = {0x17, 0x15, 0x0a, 0x14, 0x13, 0x16, 0x12, 0x11, 0x10, 0x0f, 0x0e, 0x0d, 0x0c, 0x0b, 0x09, 0x08,
+		0x07, 0x06, 0x05, 0x04, 0x03, 0x02, 0x01, 0x00};
+	if (size % 4) {
+		return false;
+	}
+	uint8_t* buf = malloc(size ? size : 1);
+	if (!buf) {
+		return false;
+	}
+	// The longword's bits: where each of its four bytes' bits go (the xor folded in), by table.
+	static uint32_t byteBits[4][256];
+	for (int at = 0; at < 4; at++) {
+		for (unsigned v = 0; v < 256; v++) {
+			byteBits[at][v] = bitswap((uint32_t) (v ^ xorval[at]) << (8 * at), 32, bits);
+		}
+	}
+	for (uint32_t i = 0; i < size; i += 4) {
+		uint32_t const w = byteBits[0][rom[i]] | byteBits[1][rom[i + 1]] | byteBits[2][rom[i + 2]] | byteBits[3][rom[i + 3]];
+		buf[i] = (uint8_t) w, buf[i + 1] = (uint8_t) (w >> 8), buf[i + 2] = (uint8_t) (w >> 16), buf[i + 3] = (uint8_t) (w >> 24);
+	}
+	static struct BitSwap move;
+	bitSwapMake(&move, 24, board271 ? scatter : gather);
+	if (!board271) {
+		for (uint32_t i = 0; i < size / 4; i++) {
+			uint32_t const ofst = (bitSwapped(&move, i & 0x1fffff) ^ 0x0c8923) + (i & 0xffe00000u);
+			if ((size_t) ofst * 4 + 4 > size) {
+				free(buf);
+				return false;
+			}
+			memcpy(&rom[(size_t) i * 4], &buf[(size_t) ofst * 4], 4);
+		}
+	} else {
+		for (uint32_t i = 0; i < size; i += 4) {
+			uint32_t const ofst = bitSwapped(&move, i & 0x7fffff) + (i & 0xff800000u);
+			if ((size_t) ofst + 4 > size) {
+				free(buf);
+				return false;
+			}
+			memcpy(&rom[ofst], &buf[i], 4);
+		}
+	}
+	free(buf);
+	return true;
+}
+
+// The fix layer, after NEO-CMC50 has taken it from the end of the sprites: game 271's PCB takes its two
+// halves from two places in the sprites instead; then each byte is xored and its bits swapped.
+void neoPcbFix(uint8_t* s, uint32_t sSize, const uint8_t* c, uint32_t cSize, bool board271) {
+	static const uint8_t bits[8] = {4, 0, 7, 2, 5, 1, 6, 3};
+	if (board271 && cSize >= 0x1000000 + 0x80000 && sSize / 2 <= 0x80000) {
+		const uint8_t* const from[2] = {c + cSize - 0x1000000 - 0x80000, c + cSize - 0x80000};
+		for (int half = 0; half < 2; half++) {
+			uint8_t* const to = s + (half ? 0x80000 : 0);
+			for (uint32_t i = 0; i < sSize / 2; i++) {
+				to[i] = from[half][(i & ~0x1fu) + ((i & 7) << 2) + ((~i & 8) >> 2) + ((i & 0x10) >> 4)];
+			}
+		}
+	}
+	for (uint32_t i = 0; i < sSize; i++) {
+		s[i] = (uint8_t) bitswap(s[i] ^ 0xd2u, 8, bits);
+	}
+}
+
+// Game 271's PCB: the Z80's program, once NEO-CMC50's scrambling is undone, has each byte's bits swapped.
+void neoPcbSound(uint8_t* m, uint32_t size) {
+	static const uint8_t bits[8] = {5, 6, 1, 4, 3, 0, 7, 2};
+	for (uint32_t i = 0; i < size; i++) {
+		m[i] = (uint8_t) bitswap(m[i], 8, bits);
+	}
+}
+
+// Game 271's PCB: its 512 KB BIOS, its words moved by an xor of their address and their data's low bits
+// changed. bios holds 16-bit words in the host's order.
+bool neoPcbBios(uint8_t* bios, uint32_t size) {
+	static const uint8_t address[0x40] = {
+		0x04, 0x0a, 0x04, 0x0a, 0x04, 0x0a, 0x04, 0x0a, 0x0a, 0x04, 0x0a, 0x04, 0x0a, 0x04, 0x0a, 0x04,
+		0x09, 0x07, 0x09, 0x07, 0x09, 0x07, 0x09, 0x07, 0x09, 0x09, 0x04, 0x04, 0x09, 0x09, 0x04, 0x04,
+		0x0b, 0x0d, 0x0b, 0x0d, 0x03, 0x05, 0x03, 0x05, 0x0e, 0x0e, 0x03, 0x03, 0x0e, 0x0e, 0x03, 0x03,
+		0x03, 0x05, 0x0b, 0x0d, 0x03, 0x05, 0x0b, 0x0d, 0x04, 0x00, 0x04, 0x00, 0x0e, 0x0a, 0x0e, 0x0a};
+	if (size < 0x80000) {
+		return false;
+	}
+	uint16_t* const buf = malloc(0x80000);
+	if (!buf) {
+		return false;
+	}
+	for (uint32_t i = 0; i < 0x80000 / 2; i++) {
+		uint32_t addr = i ^ 0x0020;
+		if (i & 0x00020) addr ^= 0x0010;
+		if (~i & 0x00010) addr ^= 0x0040;
+		if (~i & 0x00004) addr ^= 0x0080;
+		if (i & 0x00200) addr ^= 0x0100;
+		if (~i & 0x02000) addr ^= 0x0400;
+		if (~i & 0x10000) addr ^= 0x1000;
+		if (i & 0x02000) addr ^= 0x8000;
+		addr ^= address[((i >> 1) & 0x38) | (i & 7)];
+		uint16_t w = get16(bios, addr);
+		if (w & 0x0004) w ^= 0x0001;
+		if (w & 0x0010) w ^= 0x0002;
+		if (w & 0x0020) w ^= 0x0008;
+		buf[i] = w;
+	}
+	memcpy(bios, buf, 0x80000);
 	free(buf);
 	return true;
 }

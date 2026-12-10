@@ -40,6 +40,9 @@ enum NeoCart {
 	NEO_CART_BOOT_13, NEO_CART_BOOT_14, NEO_CART_BOOT_15, NEO_CART_BOOT_16, NEO_CART_BOOT_17, NEO_CART_BOOT_18,
 	NEO_CART_BOOT_19, NEO_CART_BOOT_20, NEO_CART_BOOT_21, NEO_CART_BOOT_22, NEO_CART_BOOT_23, NEO_CART_BOOT_24,
 	NEO_CART_BOOT_25, NEO_CART_BOOT_26, NEO_CART_BOOT_27,
+	// The 2003 JAMMA PCBs (no slot): NEO-PVC, CMC50 and PCM2 as the cartridges of the same games, more
+	// scrambling on the sprites and the fix layer, and a BIOS of their own (MAME's neopcb.cpp)
+	NEO_CART_PCB_268, NEO_CART_PCB_269, NEO_CART_PCB_271,
 	NEO_CARTS
 };
 
@@ -72,6 +75,15 @@ struct NeoCartChips {
 	uint8_t fixBanks;  // NEO_FIX_BANKS_*: how the fix layer's banks are picked, past 128 KB of tiles
 	bool battery;      // its RAM is battery-backed: part of the save file
 };
+
+// The PCBs whose BIOS holds two 128 KB BIOSes, picked by DIP switch 3 (on, MAME's default: the second,
+// Asia's; off: the first, Japan's); the other's 512 KB BIOS is one.
+static inline bool neoCartDualBios(int cart) {
+	return cart == NEO_CART_PCB_268 || cart == NEO_CART_PCB_269;
+}
+static inline bool neoCartPcb(int cart) {
+	return cart >= NEO_CART_PCB_268 && cart <= NEO_CART_PCB_271;
+}
 
 struct NeoGame;
 
