@@ -100,6 +100,12 @@ bool neoIsCd(void);
 void neoCdSpeed(unsigned times);
 // The loaded board's slots: 1 for a one-slot board (the AES's too), 2, 4 or 6.
 int neoSlots(void);
+// The cabinet's displays as the BIOS last set them: the credits of players 1 and 2 (two BCD digits each, a
+// digit past 9 being dark) and the marquee's lit panel (the slot, from 1). None on an AES or a disc.
+enum { NEO_DISPLAY_CREDITS1, NEO_DISPLAY_CREDITS2, NEO_DISPLAY_MARQUEE, NEO_DISPLAYS };
+bool neoDisplays(uint8_t values[NEO_DISPLAYS]);
+// Draws them over the bottom of the picture (neoVideo), inside a border of these many pixels cropped off.
+void neoDrawDisplays(unsigned sides, unsigned lines);
 void neoUnload(void);
 // For comparisons with MAME (tools/mamecmp.sh): from the next neoPower the board starts as MAME's does,
 // the 68000 running at once with the LSPC's count of lines at 0x1f0, and keeps MAME's ways where they

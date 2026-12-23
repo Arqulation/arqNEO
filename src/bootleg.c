@@ -583,14 +583,6 @@ static bool board26Program(uint8_t* p) {
 	return true;
 }
 
-// MAME's patches (the board's chip is in neoBootlegFold).
-static void board27Program(uint8_t* p) {
-	put16(p, 0x2a6f8 / 2, 0x4e71);
-	put16(p, 0x2a6fa / 2, 0x4e71);
-	put16(p, 0x2a6fc / 2, 0x4e71);
-	put16(p, 0x3ff2d / 2, 0x7001);
-}
-
 // ---- The boards
 
 struct Regions {
@@ -780,8 +772,7 @@ bool neoBootlegPrepare(struct NeoGame* g, unsigned board, char* problem, size_t 
 		return true;
 	case 27:
 		NEED(NEO_R_P, 0x40000)
-		board27Program(r.p);
-		return true;
+		return true;  // (its chip is in neoBootlegFold and src/cartio.c)
 	default:
 		snprintf(problem, n, "the bootleg board %u isn't one arqNEO knows", board);
 		return false;
@@ -795,9 +786,24 @@ void neoBootlegFold(struct NeoGame* g) {
 	if (g->cart == NEO_CART_BOOT_25 && g->region[NEO_R_P].size >= 0x100000) {
 		// Board 25: the board's jumper over 0x0ffffe, the title's language: English (MAME's default).
 		put16(p, 0x0ffffe / 2, 0xff01);
-	} else if (g->cart == NEO_CART_BOOT_27 && g->region[NEO_R_P].size >= 0x2000) {
+	} else if (g->cart == NEO_CART_BOOT_27 && g->region[NEO_R_P].size >= 0x40000) {
 		// Board 27: the board's chip answers reads of 0x200-0x1fff with the program's words' nibbles swapped in
-		// each byte (but at 0xd5e).
+		// each byte (but at 0xd5e). A .neo file may have them swapped already: then it has more of the
+		// 68000's rts there than of what one is with its nibbles swapped.
+		int plain = 0, swapped = 0;
+		for (uint32_t a = 0x200; a < 0x2000; a += 2) {
+			plain += get16(p, a / 2) == 0x4e75;
+			swapped += get16(p, a / 2) == 0xe457;
+		}
+		// And the patches others put in place of its chip (src/cartio.c has it): the call taken out, put back.
+		if (get16(p, 0x2a6f8 / 2) == 0x4e71 && get16(p, 0x2a6fa / 2) == 0x4e71 && get16(p, 0x2a6fc / 2) == 0x4e71) {
+			put16(p, 0x2a6f8 / 2, 0x4eb9);
+			put16(p, 0x2a6fa / 2, 0x0000);
+			put16(p, 0x2a6fc / 2, 0x2a3e);
+		}
+		if (plain > swapped) {
+			return;
+		}
 		for (uint32_t a = 0x200; a < 0x2000; a += 2) {
 			if (a != 0xd5e) {
 				uint16_t const w = get16(p, a / 2);

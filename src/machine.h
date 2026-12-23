@@ -121,6 +121,7 @@ struct NeoMachine {
 	uint16_t lineBefore;        // the one before it
 	uint8_t lineDone;           // the line's events done: bit 0 the vertical blank interrupt, bit 1 the timer
 	                            // reload (lines 240 and 504), bit 2 the auto animation's step (line 0)
+	uint8_t displays[3];        // the cabinet's displays: the two credits' and the lit marquee panel (neoDisplay*)
 	uint64_t lineStart;
 	// The 68000's side of the board
 	uint8_t ram[0x10000];       // work RAM, 16-bit words in the host's byte order
@@ -155,6 +156,7 @@ struct NeoMachine {
 	// The slots (a multi-slot MVS's): the cartridge picked, how many the board has (1, 2, 4 or 6), and
 	// what the others keep on themselves meanwhile
 	uint8_t slot, slots;
+	uint8_t ledData, ledLatches;  // REG_LEDDATA and REG_LEDLATCHES as last written
 	struct NeoParkedCart parked[NEO_SLOTS_MAX];
 	// Last, what outlives the power: the save file (neoSaveData), and a state up to the board's slots
 	uint8_t backup[0x10000];    // the MVS's battery-backed RAM, host-order words
@@ -228,6 +230,7 @@ size_t neoCartStateSize(void);              // what of the board isn't in `neo`
 void neoCartStateSave(uint8_t* data);
 void neoCartStateLoad(const uint8_t* data);
 uint16_t neoCartRead(unsigned upper, unsigned lower, uint32_t address, uint16_t open);
+void neoCartProgramWrite(uint32_t address);  // a write to the program's addresses (0x000000-0x01ffff)
 void neoCartWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data);
 
 // The Neo Geo CD's own hardware (src/cd.c), in neoCd while a disc is loaded: what replaces the

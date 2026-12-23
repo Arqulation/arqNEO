@@ -114,6 +114,7 @@ struct NeoCartChips neoCartChips(int cart) {
 	case NEO_CART_BOOT_13: c.io = NEO_IO_BOOT13; break;
 	case NEO_CART_BOOT_23: c.io = NEO_IO_BOOT23; break;
 	case NEO_CART_BOOT_26: c.io = NEO_IO_BOOT26; break;
+	case NEO_CART_BOOT_27: c.io = NEO_IO_BOOT27; break;
 	default: break;
 	}
 	// The fix layer's banks: by rows of tiles (MAME's first kind), or by cells (its second).

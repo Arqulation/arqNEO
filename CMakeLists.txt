@@ -28,7 +28,7 @@ add_subdirectory(arqulators)
 # thread (src/lspcthread.c).
 add_library(arq_neo STATIC src/neo.c src/cpu68k.c src/cpuz80.c src/lspc.c src/ym2610.c src/ymsound.c src/rtc.c
 	src/card.c src/cartio.c src/sets.c src/zip.c src/bios.c src/neofile.c src/carts.c src/decrypt.c src/bootleg.c
-	src/cd.c src/lspcthread.c)
+	src/cd.c src/lspcthread.c src/displays.c)
 target_include_directories(arq_neo PUBLIC src arqulators/deps/libchdr/deps/miniz-3.1.1 PRIVATE arqulators/common)
 find_package(Threads REQUIRED)
 target_link_libraries(arq_neo PUBLIC miniz m arqulators-disc Threads::Threads ZLIB::ZLIB PRIVATE arqulators-m68k arqulators-z80 arqulators-opn)

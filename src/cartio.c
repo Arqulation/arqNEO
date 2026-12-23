@@ -364,6 +364,8 @@ void neoCartMapProgram(void) {
 		neoReadPage[0x0f] = ram2 + 0x10000;
 	} else if (chips.io == NEO_IO_BOOT12) {
 		neoReadPage[0x05] = NULL;  // the word at 0x58196
+	} else if (chips.io == NEO_IO_BOOT27) {
+		neoReadPage[0x03] = NULL;  // the words its chip watches and answers
 	}
 }
 
@@ -392,6 +394,33 @@ void neoCartRestore(void) {
 	}
 }
 
+// Board 27's chip. The program reads four words of its own (at 0x3ff08, 0x3ff06, 0x3ff0c and 0x3ff0a),
+// writing each to 0x1080, then calls or reads the code at 0x3ff20, then reads the word at 0x3ff0e and
+// writes that. All five words are the same (0x4e75), so it's where they're read that tells the chip which.
+// Its self-test unlocks it so and compares the eight words at 0x3ff20 with a list of what they should be
+// (at 0x3ada): that's what the chip answers there while unlocked, in place of the ROM's own (which
+// halve, double or test a number where the chip's take one from it, add one to it or leave it).
+// neo.cart.command is the last of those words read (its address's low byte), neo.cart.counter how many
+// of the four have come in order, 4 being unlocked.
+
+static uint16_t board27Read(uint32_t address, uint16_t open) {
+	if (address >= 0x3ff06 && address < 0x3ff10) {
+		neo.cart.command = (uint16_t) (address & 0xff);
+	} else if (address >= 0x3ff20 && address < 0x3ff30 && neo.cart.counter == 4) {
+		address = 0x3ada + (address - 0x3ff20);
+	}
+	return neoRomWord(neoRoms.p, neoRoms.pSize, address, open);
+}
+
+void neoCartProgramWrite(uint32_t address) {
+	static const uint8_t order[4] = {0x08, 0x06, 0x0c, 0x0a};
+	if (chips.io != NEO_IO_BOOT27 || address != 0x1080) {
+		return;
+	}
+	unsigned const step = neo.cart.counter & 3;  // (from unlocked or locked, the first)
+	neo.cart.counter = neo.cart.command == order[step] ? (uint16_t) (step + 1) : neo.cart.command == order[0];
+}
+
 // The window
 
 uint16_t neoCartRead(unsigned upper, unsigned lower, uint32_t address, uint16_t open) {
@@ -400,6 +429,9 @@ uint16_t neoCartRead(unsigned upper, unsigned lower, uint32_t address, uint16_t 
 		// The program's pages the board answers in.
 		if (chips.io == NEO_IO_BOOT12 && address == 0x58196) {
 			return neo.cart.overlay16;
+		}
+		if (chips.io == NEO_IO_BOOT27) {
+			return board27Read(address, open);
 		}
 		if (chips.io == NEO_IO_BOOT26 && address >= 0x10000) {
 			return address >= 0xe0000 ? neoRomWord(ram2, sizeof(ram2), address - 0xe0000, open)

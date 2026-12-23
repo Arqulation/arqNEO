@@ -17,13 +17,18 @@ that's not what was meant.
   would show as a difference that isn't arqNEO's.
 - **Bootleg boards.** The 27 kinds of board (MAME's `boot_*` cartridges) load as MAME loads them,
   including the words their boards' chips put over the program. One of them is a licensed cartridge
-  whose MAME type also patches its program to get round an emulation gap (a text overlay cleared, the
-  joystick enabled); arqNEO patches it the same way for now, so what the patches hide isn't emulated.
+  whose program MAME patches in two places instead (a text overlay kept, the joystick enabled). arqNEO
+  has its chip: four words read in order, each written to 0x1080, unlock eight words at 0x3ff20, and a
+  fifth locks them again. The program's own self-test lists what the chip answers there, and with those
+  answers both patches are what the program does by itself. What the chip's logic really watches (the
+  reads' addresses, as here, or the writes' timing) isn't known; no one has published it.
 - **A set's own BIOS.** Two sets bring BIOSes of their own. MAME loads the first of a set's choices;
   arqNEO loads the first it finds in the zip, so a zip missing that one still plays with another.
-- **.neo files.** The reader follows Geolith's (the header's layout, the P ROM's byte order) and hasn't
-  seen a real file: there are none here. It refuses cartridges whose boards do more than bank their
-  program, since what a .neo holds for those (decrypted or not) isn't settled.
+- **.neo files.** The reader follows Geolith's (the header's layout, the P ROM's byte order, the ROMs
+  decrypted and laid out as MAME's regions are) and hasn't seen a real file: there are none here. It's
+  checked with files `neorun -neo` writes from MAME's sets. A program that's one of MAME's sets' names the
+  board and the controls; any other's board comes from the cartridge number and Geolith's tests of the
+  program. The format has no place for a BIOS, so a set that brings its own plays with the system's.
 - **The BIOS default.** MAME's first: Europe MVS Ver. 2 on the MVS, Asia on the AES; a Japanese one
   for the sets MAME starts on one (the mahjong games). The BIOS options pick any of MAME's.
 
@@ -113,8 +118,10 @@ reply when the Z80 writes it, as the board's latch gives it, so the difference i
   recovers from switches its Z80 ran through. With MAME's resets added, a scratch
   build of arqNEO matches MAME's 68000 writes through the BIOS's scan of the slots and each game's
   start-up.
-- **A slot the board hasn't** is ignored, as MAME ignores it. The LED and EL displays (credits, the slot)
-  aren't shown.
+- **A slot the board hasn't** is ignored, as MAME ignores it.
+- **The cabinet's displays.** The credits' two and the marquee's lit panel take REG_LEDDATA, inverted, as
+  their bits of REG_LEDLATCHES fall (the neogeodev wiki's register map). The Cabinet Displays option draws
+  them. A state from 1.3 or before has them at 0 until the BIOS next writes them.
 
 ## The board
 
@@ -180,7 +187,8 @@ reply when the Z80 writes it, as the board's latch gives it, so the difference i
   - A reload value of 0, reloaded at 0, keeps the counter at 0: its interrupt line goes up a pixel
     after it gets there and stays up, so the 68000 gets one interrupt, and another only when the line
     comes down and up again (the value or the mode changing) or its enable comes on again. The wiki and
-    Charles MacDonald give 0 as an interrupt every pixel, and neither shows a measurement. A Neo Geo CD
+    Charles MacDonald give 0 as an interrupt every pixel, and neither shows a measurement (the wiki warns
+    of a flood of interrupts at 4 or less, which 1 to 4 give here too). A Neo Geo CD
     game that ships on disc loads 0 with the timer on and repeating, and sets the real period a few
     instructions later in its vertical blank's interrupt, below the timer's level on the CD: with an
     interrupt every pixel it would never get there, and the watchdog would reset the board.
@@ -238,10 +246,13 @@ arqNEO parts from both, it's said here.
   sectors later, at the YM2610's rate through a 16-tap windowed sinc, added to the YM2610's samples.
   Geolith's mixer reads sectors as it needs them, at the output rate. The board has no volume for it
   (0xff0188 and 0xff018a only read back the samples, for the CD player's meters); the front loader's
-  analog board (CD-ANA-2) mixes it through 13 kΩ beside the YM3016's and the SSG's 10 kΩ, so arqNEO
-  weights it 10/13 of the YM2610's DAC, which takes the two DACs' full-scale swings to be alike: the
-  CD's DAC's (an LC78815) isn't known, and neither is the top loader's or the CDZ's mix. The MiSTer core
-  adds the two 1:1, MAME at 0.5 with a note that the balance isn't known.
+  analog board (CD-ANA-2) mixes it through 13 kΩ beside the YM3016's and the SSG's 10 kΩ. The CD's DAC
+  (an LC78815) swings 3.3 V peak to peak at full scale (Sanyo's datasheet EN3744C, at 5 V, its references
+  tied to the rails as the board ties them), the YM3016 half its supply, 2.5 V (Yamaha's), so CD audio
+  comes out 3.3 / 2.5 * 10 / 13 = 1.015 of the YM2610's DAC. (Up to 1.3 arqNEO took the two DACs to swing
+  alike and had it at 0.77.) The MiSTer core adds the two 1:1, MAME at 0.5 with a note that the balance
+  isn't known. The top loader's board has the same two DACs, a later one a second LC78815 in the YM3016's
+  place; their resistors, and the CDZ's, aren't known.
 - **The nationality.** 0xff011c's bits 8-11: Japan 0xf, the USA 0xe, Europe 0xd (Geolith's, from the
   top loader's jumpers; it gives Asia Europe's, unsure). The drive's mechanism bit is 0 for all three
   models, as Geolith has it, though its comment says the front loader's is 1. The lid bit is 1 on the

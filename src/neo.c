@@ -669,7 +669,7 @@ uint8_t neoCabinetSwitches(void) {
 }
 
 static void pickControls(void) {
-	controls = neoGame.set ? neoGame.set->controls : NEO_CONTROLS_JOYSTICK;
+	controls = neoGame.set ? neoGame.set->controls : neoGame.controls;
 	if (neoRoms.aes && controls != NEO_CONTROLS_MAHJONG) {
 		controls = NEO_CONTROLS_JOYSTICK;
 	}
@@ -878,14 +878,29 @@ static void ioControl(unsigned offset, uint8_t data) {
 			switchSlot(data);
 		}
 		break;
+	case 0x18:
+		// REG_LEDLATCHES: a display takes the data as its bit falls (the neogeodev wiki): bit 4 player 1's
+		// credits, 5 player 2's, 3 the marquee's panel. The data comes inverted.
+		if (!neoRoms.aes) {
+			unsigned const falls = neo.ledLatches & ~data;
+			for (unsigned i = 0; i < 3; i++) {
+				if (falls & (i == NEO_DISPLAY_MARQUEE ? 0x08u : 0x10u << i)) {
+					neo.displays[i] = (uint8_t) ~neo.ledData;
+				}
+			}
+			neo.ledLatches = data;
+		}
+		break;
+	case 0x20:
+		neo.ledData = data;
+		break;
 	case 0x28:
 		if (!neoRoms.aes) {
 			neoRtcWrite(data);
 		}
 		break;
 	default:
-		// 0x18 and 0x20 the boards' LED and EL displays (the credits, the slot), 0x30 and 0x70 the coin
-		// counters and lockouts: nothing to show.
+		// 0x30 and 0x70, the coin counters and lockouts: nothing to show.
 		break;
 	}
 }
@@ -911,6 +926,9 @@ void neoBusWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data
 		return;
 	}
 	switch (address >> 17) {
+	case 0x00:
+		neoCartProgramWrite(address);
+		break;
 	case 0x18:  // 0x300000
 		if (lower) {
 			neoWatchdogKick();
@@ -952,6 +970,14 @@ _Static_assert(offsetof(struct NeoMachine, card) == offsetof(struct NeoMachine, 
 
 uint8_t* neoSaveData(void) {
 	return loaded && neoRoms.cd ? neoCd.backup : neo.backup;
+}
+
+bool neoDisplays(uint8_t values[NEO_DISPLAYS]) {
+	if (!loaded || neoRoms.aes) {
+		return false;
+	}
+	memcpy(values, neo.displays, NEO_DISPLAYS);
+	return true;
 }
 
 size_t neoSaveSize(void) {
@@ -1149,7 +1175,7 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 		struct NeoGame* const g = slotGame(slot);
 		bool const neoFile = hasExtension(paths[slot], ".neo");
 		bool const ok = neoFile ? neoFileLoad(g, paths[slot]) : neoGameLoad(g, paths[slot]);
-		if (ok && !neoFile) {
+		if (ok) {
 			neoBootlegFold(g);
 		}
 		if (!ok) {
@@ -1171,7 +1197,7 @@ bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, si
 	boardSlots = !list ? 1 : count <= 2 ? 2 : count <= 4 ? 4 : 6;
 	bool const ownBios = neoGame.region[NEO_R_SETBIOS].data != NULL;
 	int bios = config->bios;
-	if (bios < 0 && neoGame.set && (neoGame.set->flags & NEO_SET_JAPAN_BIOS)) {
+	if (bios < 0 && (neoGame.set ? (neoGame.set->flags & NEO_SET_JAPAN_BIOS) != 0 : neoGame.controls == NEO_CONTROLS_MAHJONG)) {
 		// The sets MAME starts on a Japanese BIOS (its mahjong panel's menus): the system's first.
 		for (int i = 0; i < NEO_BIOS_COUNT && bios < 0; i++) {
 			if (neoBiosFiles[i].system == config->system && !strncmp(neoBiosFiles[i].key, "japan", 5)) {

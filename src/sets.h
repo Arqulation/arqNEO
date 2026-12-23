@@ -112,8 +112,9 @@ struct NeoRegionData {
 };
 
 struct NeoGame {
-	const struct NeoSet* set;  // NULL for a .neo file
+	const struct NeoSet* set;  // NULL for a cartridge that isn't one of them
 	uint8_t cart;              // enum NeoCart
+	uint8_t controls;          // enum NeoControls, where set is NULL
 	struct NeoRegionData region[NEO_REGIONS];
 	int badDumps;  // files loaded that MAME marks as bad dumps
 	int renamed;   // files found by their name whose CRC differs from MAME's

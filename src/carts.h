@@ -64,6 +64,7 @@ enum NeoCartIo {
 	NEO_IO_BOOT23,     // board 23: 0xa0 read at 0x2ffff0-0x2fffff, banks by a write to 0x2ffff4
 	NEO_IO_BOOT26,     // board 26: 8 KB of RAM at 0x2fe000, 128 KB more at 0x0e0000 written through 0x200000
 	                   // (or the fix layer's tiles instead), and the program at 0x010000 moved by a bank of its own
+	NEO_IO_BOOT27,     // board 27: eight words at 0x3ff20 answered by its chip once it's unlocked
 };
 
 // The fix layer's tile banks on the boards with more than 128 KB of fix tiles (MAME's two kinds).

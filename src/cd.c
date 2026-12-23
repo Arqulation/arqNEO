@@ -77,10 +77,11 @@ enum {
 	AUDIO_LATENCY = 2 * SECTOR_SAMPLES,
 	TAPS = 16,
 	PHASES = 256,
-	// CD audio's weight against the YM2610's DAC, of 1024: the DAC's 0.98, by the front loader's mix
-	// (CD-ANA-2: 10 kΩ from the YM3016, 13 kΩ from the CD's DAC) and the two DACs taken to swing alike
-	// at full scale, which no one has measured.
-	CD_LEVEL = 772,
+	// CD audio's weight, of 1024: the YM2610's DAC's 0.98, by the front loader's mix (CD-ANA-2: 10 kΩ from
+	// the YM3016, 13 kΩ from the CD's DAC, an LC78815) and the DACs' swings at full scale in their
+	// datasheets: 3.3 V peak to peak from the LC78815 at 5 V, 2.5 V (half its supply) from the YM3016.
+	// 0.98 * 3.3 / 2.5 * 10 / 13 = 0.995.
+	CD_LEVEL = 1019,
 };
 
 static inline uint8_t toBcd(unsigned v) {

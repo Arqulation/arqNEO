@@ -97,6 +97,10 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Cuts off the 8 columns at each side that games leave blank (304 wide, as the screen showed it), and "
 		"8 lines top and bottom too.",
 		NULL, "video", { { "disabled", "Off" }, { "sides", "Sides" }, { "all", "Sides, Top and Bottom" }, { NULL, NULL } }, "disabled" },
+	{ "arq_neo_displays", "Cabinet Displays", NULL,
+		"Shows what an MVS cabinet's own displays do, over the bottom of the picture: each player's credits, and on "
+		"a multi-slot board the slot the marquee lights.",
+		NULL, "video", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
 	{ "arq_neo_turbo", "Turbo Buttons", NULL,
 		"The buttons that fire again and again while held.",
 		NULL, "input", { { "disabled", "Off" }, { "a", "A" }, { "b", "B" }, { "c", "C" }, { "d", "D" }, { "ab", "A and B" },
@@ -207,7 +211,7 @@ static bool showOptions(void) {
 			show = !loaded || disc;
 		} else if (loaded && disc) {
 			show = false;  // the cartridge systems'
-		} else if (!strcmp(d->key, "arq_neo_bios_mvs") || !strcmp(d->key, "arq_neo_free_play") || !strncmp(d->key, "arq_neo_dip_", 12)) {
+		} else if (!strcmp(d->key, "arq_neo_bios_mvs") || !strcmp(d->key, "arq_neo_displays") || !strcmp(d->key, "arq_neo_free_play") || !strncmp(d->key, "arq_neo_dip_", 12)) {
 			show = !aes;
 		} else if (!strcmp(d->key, "arq_neo_bios_aes")) {
 			show = aes;
@@ -838,6 +842,9 @@ void retro_run(void) {
 	applyCheats();
 	neoRunFrame();
 	hiscoreFrame();
+	if (optionIs(environ_cb, "arq_neo_displays", "enabled")) {
+		neoDrawDisplays(cropSides, cropLines);
+	}
 	video_cb(neoVideo + cropLines * NEO_VIDEO_WIDTH + cropSides, NEO_VIDEO_WIDTH - 2 * cropSides, NEO_VIDEO_HEIGHT - 2 * cropLines,
 		NEO_VIDEO_WIDTH * sizeof(uint32_t));
 	if (neoAudioCount) {

@@ -8,7 +8,7 @@
 //          [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] [-ppm prefix] [-every n]
 //          [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file]
 //          [-state frame] [-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-mame] [-press keys@from-to]...
-//          game.zip|game.neo|slots.mvs|disc
+//          [-displays] [-neo file.neo] game.zip|game.neo|slots.mvs|disc
 //
 // It loads the cartridge as the core does (a set's zip with its parent's beside it, or a .neo file; or a
 // multi-slot board's list of them, src/neo.h's neoLoad) and the BIOS (beside it, or in the system
@@ -50,6 +50,8 @@
 //                   dial1=n, dial2=n, trackx=n, tracky=n, which turn the dials or roll the trackball by n
 //                   counts a frame. On a multi-slot board select1 and select2 are its next and
 //                   previous game buttons.
+//   -displays       draws the cabinet's displays over the last frame's picture and prints them
+//   -neo file       writes the set as a .neo file, its ROMs as the board's chips leave them, and stops
 //   -dip switches   the MVS's DIP switches on, a bit each (bit 0 switch 1); without it, the cabinet's
 //                   (a mahjong cabinet's switch 3, the four-player board's switch 2)
 //   -mame           starts and runs the board as MAME does where MAME's timing parts from the board's
@@ -60,6 +62,7 @@
 // I/O. tools/mamecmp.sh compares the two.
 
 #include "neo.h"
+#include "decrypt.h"
 #include "machine.h"
 #include "miniz.h"
 
@@ -250,9 +253,40 @@ static void writePpm(const char* path) {
 	fclose(f);
 }
 
+// The set at path as a .neo file (src/neofile.c has the format), its number from the program's header.
+static int writeNeo(const char* path, const char* out) {
+	static struct NeoGame g;
+	if (!neoGameLoad(&g, path)) {
+		fprintf(stderr, "neorun: %s\n", g.problem);
+		return 1;
+	}
+	neoBootlegFold(&g);
+	static const int regions[6] = {NEO_R_P, NEO_R_S, NEO_R_M, NEO_R_V1, NEO_R_V2, NEO_R_C};
+	uint8_t header[4096] = {'N', 'E', 'O', 1};
+	for (int i = 0; i < 6; i++) {
+		put32(header + 4 + 4 * i, g.region[regions[i]].size - (regions[i] == NEO_R_M ? 0x10000 : 0));
+	}
+	const uint8_t* const p = g.region[NEO_R_P].data;
+	put32(header + 40, (uint32_t) p[0x108] | (uint32_t) p[0x109] << 8);
+	FILE* const f = fopen(out, "wb");
+	bool ok = f && fwrite(header, 1, sizeof(header), f) == sizeof(header);
+	for (int i = 0; i < 6 && ok; i++) {
+		uint32_t const from = regions[i] == NEO_R_M ? 0x10000 : 0, size = g.region[regions[i]].size - from;
+		ok = !g.region[regions[i]].size || fwrite(g.region[regions[i]].data + from, 1, size, f) == size;
+	}
+	ok = f && !fclose(f) && ok;
+	if (!ok) {
+		fprintf(stderr, "neorun: can't write %s\n", out);
+	}
+	neoGameFree(&g);
+	return ok ? 0 : 1;
+}
+
 int main(int argc, char** argv) {
+	bool displays = false;
+	const char* neoOut = NULL;
 	static const char usage[] = "usage: neorun [-f frames] [-aes] [-bios n] [-cd front|top|cdz|uni] [-region jp|us|eu] [-cdspeed n] [-clock n] [-mode exact|balanced|fast|fast1] [-system folder] [-q] [-time] "
-		"[-ppm prefix] [-every n] [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file] [-state frame] "
+		"[-ppm prefix] [-every n] [-shots list] [-wav file] [-hashes file] [-ymlog file] [-iolog file] [-z80log file] [-cdlog file] [-displays] [-neo file] [-state frame] "
 		"[-rtc now|YYYY-MM-DD-hh:mm:ss] [-dip switches] [-mame] [-press keys@from-to]... game.zip|game.neo|slots.mvs|disc\n";
 	long frames = 0, every = 0, stateAt = 0;
 	const char* shots = NULL;
@@ -346,6 +380,10 @@ int main(int argc, char** argv) {
 			every = strtol(argv[++i], NULL, 0);
 		} else if (!strcmp(argv[i], "-shots") && i + 1 < argc) {
 			shots = argv[++i];
+		} else if (!strcmp(argv[i], "-displays")) {
+			displays = true;
+		} else if (!strcmp(argv[i], "-neo") && i + 1 < argc) {
+			neoOut = argv[++i];
 		} else if (!strcmp(argv[i], "-dip") && i + 1 < argc) {
 			dips = (int) strtol(argv[++i], NULL, 0) & 0xff;
 		} else if (!strcmp(argv[i], "-press") && i + 1 < argc && pressCount < 512) {
@@ -363,6 +401,9 @@ int main(int argc, char** argv) {
 	if (!path) {
 		fprintf(stderr, "%s", usage);
 		return 2;
+	}
+	if (neoOut) {
+		return writeNeo(path, neoOut);
 	}
 	char problem[1024];
 	if (!neoLoad(path, &config, problem, sizeof(problem))) {
@@ -440,6 +481,11 @@ int main(int argc, char** argv) {
 	if (timed && frames > 0) {
 		double const seconds = (double) (ended.tv_sec - started.tv_sec) + (double) (ended.tv_nsec - started.tv_nsec) / 1e9;
 		printf("%ld frames in %.3f s: %.1f a second\n", frames, seconds, (double) frames / seconds);
+	}
+	uint8_t shown[NEO_DISPLAYS];
+	if (displays && neoDisplays(shown)) {
+		printf("displays: credits %02x %02x, marquee %02x\n", shown[0], shown[1], shown[2]);
+		neoDrawDisplays(0, 0);
 	}
 	if (ppm && every <= 0 && !shots && frames > 0) {
 		char name[1024];

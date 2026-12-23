@@ -96,6 +96,15 @@ int main(int argc, char** argv) {
 			undumpedRegions++;
 			continue;
 		}
+		if (g.cart == NEO_CART_BOOT_27 && r == NEO_R_P && d->size > 0x40000) {
+			// MAME patches this program where its chip would answer (src/cartio.c); arqNEO has the chip.
+			static const struct { uint32_t at; uint16_t word; } patches[] = {
+				{0x2a6f8, 0x4e71}, {0x2a6fa, 0x4e71}, {0x2a6fc, 0x4e71}, {0x3ff2c, 0x7001},
+			};
+			for (size_t i = 0; i < sizeof(patches) / sizeof(patches[0]); i++) {
+				memcpy(d->data + patches[i].at, &patches[i].word, 2);
+			}
+		}
 		checked++;
 		uint32_t const have = d->data ? (uint32_t) mz_crc32(MZ_CRC32_INIT, d->data, d->size) : 0;
 		if (!d->data || d->size != size || have != crc) {

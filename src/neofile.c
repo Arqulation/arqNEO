@@ -6,22 +6,23 @@
 // ROMs at 4 to 24 (V2 0 when the cartridge has one bus for both kinds of sample), the year at 28, the
 // genre at 32, the screenshot at 36 and the cartridge number (NGH, its digits as hex digits) at 40; the
 // name at 44 (33 bytes) and the maker at 77 (17 bytes). The ROMs follow from 4096, in that order. The
-// P ROM's words are stored low byte first, as in MAME's files.
+// P ROM's words are stored low byte first, as in MAME's files. The ROMs are decrypted, laid out as the
+// board's chips leave them (as MAME's regions are once it has decrypted them), so all that's left is to
+// know the board, for what it does while the game runs: by the program where it's one of MAME's sets'
+// (which tells its controls too), or by the cartridge number.
 //
-// Not yet checked against a .neo file: there are none here (docs/OPEN-QUESTIONS.md).
+// Checked with files neorun -neo writes, not with one TerraOnion's tool made (docs/OPEN-QUESTIONS.md).
 
 #include "neofile.h"
+
+#include "decrypt.h"
+#include "miniz.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-// The cartridge numbers of the boards that do more than bank their program, by MAME's lists: their
-// .neo files aren't taken until those boards are done.
-static const uint16_t protectedBoards[] = {
-	0x008, 0x047, 0x052, 0x070, 0x152, 0x242, 0x250, 0x251, 0x252, 0x253, 0x254, 0x255, 0x256, 0x257, 0x259,
-	0x260, 0x261, 0x262, 0x263, 0x264, 0x265, 0x266, 0x267, 0x268, 0x269, 0x270, 0x271, 0x272,
-};
+#include "neofile.inc"  // knownPrograms: each MAME set's program as its board leaves it, by CRC-32
 
 static uint32_t le32(const uint8_t* p) {
 	return (uint32_t) p[0] | (uint32_t) p[1] << 8 | (uint32_t) p[2] << 16 | (uint32_t) p[3] << 24;
@@ -42,9 +43,98 @@ static bool readRegion(struct NeoGame* g, FILE* f, int region, uint32_t size, ui
 	return true;
 }
 
+// A byte of the program at the 68000's address.
+static unsigned programByte(const struct NeoGame* g, uint32_t address) {
+	const struct NeoRegionData* const p = &g->region[NEO_R_P];
+	uint16_t word = 0;
+	if (address < p->size) {
+		memcpy(&word, p->data + (address & ~1u), 2);
+	}
+	return (address & 1) ? word & 0xff : word >> 8;
+}
+
+// The board of a cartridge whose program isn't one of MAME's sets' (a hack, or a file laid out otherwise),
+// by the cartridge number in its header and, where a number has boards of more than one kind, by bytes of
+// the program: Geolith's tests (geo_neo.c). The ROMs are decrypted, so only what the board does while the
+// game runs matters: of the boards with the same chips and fix layer banks, any will do.
+static int boardByNumber(struct NeoGame* g, uint32_t ngh) {
+	uint32_t const p = g->region[NEO_R_P].size;
+	switch (ngh) {
+	case 0x008: return NEO_CART_CMC50_008;
+	case 0x047: case 0x052: return NEO_CART_CT0;
+	case 0x070: return NEO_CART_CMC42_070;
+	case 0x152: return NEO_CART_CMC42_152;
+	case 0x242: return NEO_CART_OVERLAY_242;
+	case 0x250: return NEO_CART_CHALLENGE_250;
+	case 0x151: case 0x251: return p > 0x500000 ? NEO_CART_SMA_251 : NEO_CART_ROM;
+	case 0x252: return NEO_CART_CMC42_252;
+	case 0x253:
+		switch (programByte(g, 0xfe481)) {
+		case 0x9f: return NEO_CART_SMA_253_AES;
+		case 0x41: return NEO_CART_SMA_253;
+		default: return NEO_CART_ROM;
+		}
+	case 0x254: return NEO_CART_CMC42_254;
+	case 0x255: return NEO_CART_CMC42_255;
+	case 0x256: return p <= 0x500000 ? NEO_CART_CMC42_256 : programByte(g, 0x141) == 0x33 ? NEO_CART_SMA_256_ALT : NEO_CART_SMA_256;
+	case 0x257: return p > 0x500000 ? NEO_CART_SMA_257 : NEO_CART_CMC50_257;
+	case 0x259: return NEO_CART_CMC42_259;
+	case 0x260: return NEO_CART_CMC42_260;
+	case 0x261: return NEO_CART_CMC42_261;
+	case 0x262: return NEO_CART_CMC50_262;
+	case 0x263: return programByte(g, 0x809) == 0x0c ? NEO_CART_ROM : NEO_CART_PCM2_263;
+	case 0x264: return NEO_CART_PCM2_264;
+	case 0x266: return programByte(g, 0x500088) == 0x22 ? NEO_CART_BOOT_04 : NEO_CART_K2K2_266;
+	case 0x267: return NEO_CART_PCM2_267;
+	case 0x268:
+		return programByte(g, 0x26b) == 0xb9 ? NEO_CART_BOOT_23 : programByte(g, 0x267) == 0x4f ? NEO_CART_PVC_268 : NEO_CART_ROM;
+	case 0x269:
+		return programByte(g, 0x2f8f) != 0xc0 ? NEO_CART_ROM : programByte(g, 0x3d25) == 0xc4 ? NEO_CART_PVC_269 : NEO_CART_BOOT_05;
+	case 0x270: return NEO_CART_K2K2_270;
+	case 0x271: return programByte(g, 0x689) == 0x10 ? NEO_CART_BOOT_13 : programByte(g, 0xc1) == 0x02 ? NEO_CART_BOOT_12 : NEO_CART_PVC_271;
+	case 0x272: return NEO_CART_K2K2_272;
+	case 0x275:
+		// (0x0d where the chip's patches are in the file, as MAME has them)
+		return programByte(g, 0x125) == 0x00 || (programByte(g, 0x124) == 0x00 && programByte(g, 0x125) == 0x0d) ? NEO_CART_BOOT_26 : NEO_CART_ROM;
+	case 0x3e7: case 0x999: return NEO_CART_ROM_RAM;  // (written as hex or as decimal)
+	case 0x5003: return programByte(g, 0x30d9) == 0x03 ? NEO_CART_ROM : NEO_CART_BOOT_01;
+	case 0xfecd: case 0xfedc: return NEO_CART_BOOT_27;
+	default: return NEO_CART_ROM;
+	}
+}
+
+// And its controls.
+static int controlsByNumber(uint32_t ngh) {
+	switch (ngh) {
+	case 0x027: case 0x036: case 0x048: return NEO_CONTROLS_MAHJONG;
+	case 0x236: return NEO_CONTROLS_TRACKBALL;
+	case 0x237: return NEO_CONTROLS_DIAL;
+	case 0x3e7: case 0x999: return NEO_CONTROLS_PANEL;
+	default: return NEO_CONTROLS_JOYSTICK;
+	}
+}
+
+static void pickBoard(struct NeoGame* g, uint32_t ngh) {
+	const struct NeoRegionData* const p = &g->region[NEO_R_P];
+	uint32_t const crc = (uint32_t) mz_crc32(MZ_CRC32_INIT, p->data, p->size);
+	for (size_t i = 0; i < sizeof(knownPrograms) / sizeof(knownPrograms[0]) && !g->set; i++) {
+		for (int n = 0; knownPrograms[i].program == crc && n < NEO_SET_COUNT && !g->set; n++) {
+			if (neoSets[n].name == knownPrograms[i].set) {
+				g->set = &neoSets[n];
+			}
+		}
+	}
+	g->cart = g->set ? g->set->cart : (uint8_t) boardByNumber(g, ngh);
+	g->controls = (uint8_t) (g->set ? g->set->controls : controlsByNumber(ngh));
+	struct NeoRegionData* const s = &g->region[NEO_R_S];
+	const struct NeoRegionData* const c = &g->region[NEO_R_C];
+	if (g->cart == NEO_CART_BOOT_04 && s->size && c->size >= s->size) {
+		neoCmcFix(c->data, c->size, s->data, s->size);  // TerraOnion's tool gets this one's wrong (Geolith's note)
+	}
+}
+
 bool neoFileLoad(struct NeoGame* g, const char* path) {
 	memset(g, 0, sizeof(*g));
-	g->cart = NEO_CART_ROM;
 	FILE* f = fopen(path, "rb");
 	if (!f) {
 		snprintf(g->problem, sizeof(g->problem), "the .neo file couldn't be read");
@@ -57,12 +147,6 @@ bool neoFileLoad(struct NeoGame* g, const char* path) {
 	}
 	uint32_t const p = le32(header + 4), s = le32(header + 8), m = le32(header + 12), v1 = le32(header + 16),
 		v2 = le32(header + 20), c = le32(header + 24), ngh = le32(header + 40);
-	for (size_t i = 0; ok && i < sizeof(protectedBoards) / sizeof(protectedBoards[0]); i++) {
-		if (ngh == protectedBoards[i]) {
-			snprintf(g->problem, sizeof(g->problem), "the .neo file is for cartridge %03x, whose board arqNEO plays only from MAME's sets so far", ngh);
-			ok = false;
-		}
-	}
 	if (ok && (p < 0x100 || p > 0x1000000 || s > 0x100000 || m > 0x100000 || v1 > 0x4000000 || v2 > 0x4000000 || c > 0x8000000)) {
 		snprintf(g->problem, sizeof(g->problem), "the .neo file's sizes are out of range");
 		ok = false;
@@ -79,5 +163,6 @@ bool neoFileLoad(struct NeoGame* g, const char* path) {
 		return false;
 	}
 	memcpy(g->region[NEO_R_M].data, g->region[NEO_R_M].data + 0x10000, m < 0x10000 ? m : 0x10000);
+	pickBoard(g, ngh);
 	return true;
 }

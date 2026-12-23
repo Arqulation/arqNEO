@@ -11,9 +11,8 @@
 
 #include <stdbool.h>
 
-// Loads the .neo file at path into the regions a set's zip would fill. A cartridge whose board does more
-// than bank its program (by the cartridge number in the header) isn't taken yet. False with the reason
-// in g->problem.
+// Loads the .neo file at path into the regions a set's zip would fill, already decrypted, and works out its
+// board. g->set is the MAME set whose program it has, NULL for none. False with the reason in g->problem.
 bool neoFileLoad(struct NeoGame* g, const char* path);
 
 #endif
