@@ -13,6 +13,11 @@
 #include "machine.h"
 
 #include <stdlib.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__SSE2__)
+#include <emmintrin.h>
+#endif
 
 enum {
 	SPRITES = 381,          // in the lists the chip makes
@@ -22,6 +27,7 @@ enum {
 // The colours each palette entry gives: normal, then with the shadow (the latch's Q0) darkening the
 // whole picture. 0x2000 entries each (both banks).
 static uint32_t pens[2][0x2000];
+static uint16_t pensOf[0x2000];  // the palette they were made from (all 0, black, gives all 0)
 static uint8_t dac[32][4];  // a 5-bit level: normal, dark, shadow, dark and shadow
 
 // The C ROMs as the renderer reads them: 4 bits a pixel, two to a byte (low nibble first), each tile's
@@ -72,13 +78,23 @@ void neoLspcPen(uint32_t (*to)[0x2000], unsigned index, uint16_t data) {
 	to[1][index] = (uint32_t) dac[r][dark + 2] << 16 | (uint32_t) dac[g][dark + 2] << 8 | dac[b][dark + 2];
 }
 
+void neoLspcPens(uint32_t (*to)[0x2000]) {
+	memcpy(to, pens, sizeof(pens));
+}
+
 // The lines drawn here, from the board's own video RAM and colours (or on the picture's thread, from
 // its copies: src/lspcthread.c).
 static struct NeoPainter live = { neo.lspc.vram, pens, .chainsStale = true };
 
+// Only the entries that changed: run-ahead loads a state every frame.
 void neoLspcRefresh(void) {
-	for (unsigned i = 0; i < 0x2000; i++) {
-		neoLspcPen(pens, i, neo.lspc.palette[i]);
+	for (unsigned i = 0; i < 0x2000; i += 16) {
+		if (memcmp(&pensOf[i], &neo.lspc.palette[i], 16 * sizeof(pensOf[0]))) {
+			for (unsigned k = i; k < i + 16; k++) {
+				neoLspcPen(pens, k, neo.lspc.palette[k]);
+				pensOf[k] = neo.lspc.palette[k];
+			}
+		}
 	}
 	live.chainsStale = true;
 	neoPictureSync();
@@ -336,6 +352,7 @@ void neoPaletteWrite(uint32_t address, uint16_t data, unsigned upper, unsigned l
 	unsigned const index = ((neo.latch & NEO_LATCH_PALETTE_BANK) ? 0x1000 : 0) | ((address >> 1) & 0xfff);
 	neo.lspc.palette[index] = data;
 	neoLspcPen(pens, index, data);
+	pensOf[index] = data;
 	if (neoPictureThreaded) {
 		neoPicturePalette(index, data);
 	}
@@ -382,16 +399,42 @@ static void makeChains(struct NeoPainter* p) {
 				y = 0x200 - (control >> 7);
 				rows = control & 0x3f;
 			}
-			c = rows ? &p->chains[p->chainCount++] : NULL;
+			c = rows ? &p->chains[p->chainCount] : NULL;
 			if (c) {
-				*c = (struct NeoChain) { (uint16_t) n, 0, (uint16_t) y, (uint16_t) rows };
+				*c = (struct NeoChain) { (uint16_t) n, 0 };
+				p->chainY[p->chainCount] = (uint16_t) y;
+				p->chainHeight[p->chainCount++] = (uint16_t) (rows >= 0x20 ? 0x200 : rows * 16);
 			}
 		}
 		if (c) {
 			c->count++;
 		}
 	}
+	for (unsigned k = p->chainCount; k & 7; k++) {
+		p->chainHeight[k] = 0;
+	}
 	p->chainsStale = false;
+}
+
+// Which of the eight chains from y and height are on a line: a byte each, 0xff or 0.
+static inline uint64_t chainsOn(const uint16_t* y, const uint16_t* height, unsigned line) {
+#if defined(__ARM_NEON)
+	uint16x8_t const down = vandq_u16(vsubq_u16(vdupq_n_u16((uint16_t) line), vld1q_u16(y)), vdupq_n_u16(0x1ff));
+	return vget_lane_u64(vreinterpret_u64_u8(vmovn_u16(vcltq_u16(down, vld1q_u16(height)))), 0);
+#elif defined(__SSE2__)
+	__m128i const down = _mm_and_si128(_mm_sub_epi16(_mm_set1_epi16((short) line), _mm_loadu_si128((const __m128i*) y)),
+		_mm_set1_epi16(0x1ff));
+	__m128i const on = _mm_cmplt_epi16(down, _mm_loadu_si128((const __m128i*) height));
+	uint64_t bytes;
+	_mm_storel_epi64((__m128i*) &bytes, _mm_packs_epi16(on, on));
+	return bytes;
+#else
+	uint64_t bytes = 0;
+	for (unsigned k = 0; k < 8; k++) {
+		bytes |= ((line - y[k]) & 0x1ff) < height[k] ? 0xffull << (k * 8) : 0;
+	}
+	return bytes;
+#endif
 }
 
 // The sprites on a line, found at its start into the list for its parity (0x8600 even, 0x8680 odd):
@@ -405,16 +448,18 @@ static void findSprites(struct NeoPainter* p, unsigned line, bool noLimit) {
 	uint16_t* const beyond = p->beyond[line & 1];
 	unsigned found = 0, more = 0;
 	unsigned const most = noLimit ? SPRITES_PER_LINE + 382 : SPRITES_PER_LINE;
-	for (unsigned k = 0; k < p->chainCount && found + more < most; k++) {
-		struct NeoChain const c = p->chains[k];
-		if (!onLine(line, c.y, c.rows)) {
-			continue;
-		}
-		for (unsigned n = c.first; n < c.first + c.count && found + more < most; n++) {
-			if (found < SPRITES_PER_LINE) {
-				list[found++] = (uint16_t) n;
-			} else {
-				beyond[more++] = (uint16_t) n;
+	for (unsigned k = 0; k < p->chainCount && found + more < most; k += 8) {
+		uint64_t on = chainsOn(&p->chainY[k], &p->chainHeight[k], line);
+		while (on) {
+			unsigned const at = (unsigned) __builtin_ctzll(on) & ~7u;
+			on &= ~(0xffull << at);
+			struct NeoChain const c = p->chains[k + at / 8];
+			for (unsigned n = c.first; n < (unsigned) c.first + c.count && found + more < most; n++) {
+				if (found < SPRITES_PER_LINE) {
+					list[found++] = (uint16_t) n;
+				} else {
+					beyond[more++] = (uint16_t) n;
+				}
 			}
 		}
 	}
@@ -459,7 +504,6 @@ static inline uint64_t spriteRow(const uint8_t* sprites, uint32_t mask, uint32_t
 // rowBytes spreads a row's pixels (pixel k in bits 4k-4k+3) one to a byte, and putEight puts eight of them
 // (as 16 bits) at d, as palette | colour where the colour isn't 0, writing back what's there where it is.
 #if defined(__ARM_NEON)
-#include <arm_neon.h>
 static inline uint8x16_t rowBytes(uint64_t pixels) {
 	uint8x8_t const v = vcreate_u8(pixels);
 	uint8x8x2_t const z = vzip_u8(vand_u8(v, vdup_n_u8(15)), vshr_n_u8(v, 4));
@@ -478,7 +522,6 @@ static inline void putRow8(uint16_t* d, uint32_t pixels, uint16_t palette) {
 	putEight(d, vget_low_u8(rowBytes(pixels)), palette);
 }
 #elif defined(__SSE2__)
-#include <emmintrin.h>
 static inline __m128i rowBytes(uint64_t pixels) {
 	__m128i const v = _mm_loadl_epi64((const __m128i*) &pixels);
 	__m128i const low = _mm_set1_epi8(15);
@@ -740,6 +783,7 @@ void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l) {
 }
 
 static bool noSpriteLimit, hideSprites, hideFix;  // neoVideoOptions
+bool neoPictureSkipped;
 
 void neoVideoOptions(bool noLimit, bool noSprites, bool noFix) {
 	noSpriteLimit = noLimit;
@@ -751,6 +795,10 @@ void neoVideoOptions(bool noLimit, bool noSprites, bool noFix) {
 // drawn here, or given to the picture's thread (which finds the sprites on its copy of video RAM, as
 // they're found here into the board's).
 void neoLspcLineStart(void) {
+	if (neoPictureSkipped) {
+		findSprites(&live, spriteLine(neo.line), noSpriteLimit);
+		return;
+	}
 	struct NeoLine const l = {
 		neoRoms.sprites, neoRoms.zoom, neoRoms.s, neoRoms.sfix, neoRoms.spriteMask, neoRoms.sSize, neo.line, neo.latch,
 		neo.lspc.animationCounter, neo.lspc.animationDisabled, neo.lspc.fixBanks,

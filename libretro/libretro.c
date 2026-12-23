@@ -840,12 +840,17 @@ void retro_run(void) {
 	input_poll_cb();
 	readInput();
 	applyCheats();
+	// A frame the frontend won't show (run-ahead's, or netplay catching up) isn't drawn.
+	int shown = RETRO_AV_ENABLE_VIDEO;
+	bool dupe = false;
+	neoPictureSkipped = (environ_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &shown) && !(shown & RETRO_AV_ENABLE_VIDEO) &&
+		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe);
 	neoRunFrame();
 	hiscoreFrame();
-	if (optionIs(environ_cb, "arq_neo_displays", "enabled")) {
+	if (!neoPictureSkipped && optionIs(environ_cb, "arq_neo_displays", "enabled")) {
 		neoDrawDisplays(cropSides, cropLines);
 	}
-	video_cb(neoVideo + cropLines * NEO_VIDEO_WIDTH + cropSides, NEO_VIDEO_WIDTH - 2 * cropSides, NEO_VIDEO_HEIGHT - 2 * cropLines,
+	video_cb(neoPictureSkipped ? NULL : neoVideo + cropLines * NEO_VIDEO_WIDTH + cropSides, NEO_VIDEO_WIDTH - 2 * cropSides, NEO_VIDEO_HEIGHT - 2 * cropLines,
 		NEO_VIDEO_WIDTH * sizeof(uint32_t));
 	if (neoAudioCount) {
 		audio_batch_cb(neoAudio, neoAudioCount);

@@ -349,14 +349,15 @@ void neoLspcTimerDue(void);
 // thread's copies), the sprites' chains made from video RAM, and a line's palette indices by x (320 on
 // are off the picture's right side).
 struct NeoChain {
-	uint16_t first, count, y, rows;  // its sprites, and where they are
+	uint16_t first, count;           // its sprites
 };
 struct NeoPainter {
 	uint16_t* vram;                  // the sprites each line finds are put in it, as the chip does
 	uint32_t (*pens)[0x2000];        // each palette entry's colour, normal and shadowed
 	bool chainsStale;                // a sprite's control word written since the chains were made
 	unsigned chainCount;
-	struct NeoChain chains[382];
+	struct NeoChain chains[384];
+	uint16_t chainY[384], chainHeight[384];  // where each is, in lines (heights 0 past the last, to a multiple of 8)
 	uint16_t lineBuffer[0x200 + 16];  // (16 past its end, as a shrunk sprite's row is written 16 at a time)
 	uint16_t beyond[2][382];         // with no sprite limit, each list's sprites past its 96 (neoVideoOptions)
 	unsigned beyondCount[2];
@@ -377,6 +378,7 @@ struct NeoLine {
 	const uint8_t* sfixRows;
 };
 void neoLspcPen(uint32_t (*to)[0x2000], unsigned index, uint16_t data);  // a palette entry's colours
+void neoLspcPens(uint32_t (*to)[0x2000]);  // all of the board's, copied
 void neoLspcLine(struct NeoPainter* p, const struct NeoLine* l);  // the line before drawn, this one's sprites found
 
 // src/lspcthread.c: Fast's picture drawn on a thread of its own

@@ -107,9 +107,7 @@ static void push(uint64_t c) {
 // The copies made the board's.
 static void copyBoard(void) {
 	memcpy(vram, neo.lspc.vram, sizeof(vram));
-	for (unsigned i = 0; i < 0x2000; i++) {
-		neoLspcPen(pens, i, neo.lspc.palette[i]);
-	}
+	neoLspcPens(pens);
 	painter.chainsStale = true;
 }
 
