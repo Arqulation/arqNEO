@@ -578,5 +578,15 @@ void neoYmStateLoad(const uint8_t* data) {
 	if (ym.bufferCount > BUFFER) {
 		ym.bufferCount = BUFFER;
 	}
+	// The next sample and SSG step near the clock, and the samples waiting the ones before the next.
+	uint64_t const at = ym.next > UINT64_MAX / SAMPLE ? UINT64_MAX : ym.next * SAMPLE;
+	if (neoTimeLoaded(at) != at) {
+		ym.next = neo.clock / SAMPLE + 1;
+	}
+	ym.ssgNext = neoTimeLoaded(ym.ssgNext);
+	if (ym.bufferCount >= ym.next) {
+		ym.bufferCount = 0;
+	}
+	ym.bufferFirst = ym.next - ym.bufferCount;
 	ssgPending = 0;
 }

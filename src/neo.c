@@ -1479,7 +1479,51 @@ static void cartLoaded(struct NeoCartRegs* c) {
 	}
 }
 
+// And its times: what the board does next is worked out from them, an event at a time, so one far behind
+// the clock would be caught up on for hours. Those a saved state has are within a few frames of the
+// clock, but for the exceptions below. The clock itself is held to 2^54 (23 years), where the sums made
+// from it (the CD's samples, times 441) still fit in 64 bits.
+#define SECOND 24000000ull  // master clocks
+
+uint64_t neoTimeLoaded(uint64_t at) {
+	uint64_t const from = neo.clock > SECOND ? neo.clock - SECOND : 0;
+	return at < from || at > neo.clock + SECOND ? neo.clock : at;
+}
+
+static void timesLoaded(void) {
+	if (neo.clock > (uint64_t) 1 << 54) {
+		neo.clock = (uint64_t) 1 << 54;
+	}
+	neo.nextEvent = neoTimeLoaded(neo.nextEvent);
+	neo.z80Clock = neoTimeLoaded(neo.z80Clock);
+	neo.frameEnd = neoTimeLoaded(neo.frameEnd);
+	neo.lineStart = neoTimeLoaded(neo.lineStart);
+	// These may be far ahead (the timer's 2^32 pixels) or never (UINT64_MAX), but not far behind.
+	if (neo.watchdogDeadline < neo.clock) {
+		neo.watchdogDeadline = neoTimeLoaded(neo.watchdogDeadline);
+	}
+	if (neo.lspc.timerArmed && neo.lspc.timerDeadline < neo.clock) {
+		neo.lspc.timerDeadline = neoTimeLoaded(neo.lspc.timerDeadline);
+	}
+	// The YM2610's timers; a stopped one's time is an old one, and isn't read.
+	neo.ym.timerA &= 0x3ff;
+	if (neo.ym.runningA) {
+		neo.ym.timerADeadline = neoTimeLoaded(neo.ym.timerADeadline);
+	}
+	if (neo.ym.runningB) {
+		neo.ym.timerBDeadline = neoTimeLoaded(neo.ym.timerBDeadline);
+	}
+	if (neo.ym.busyUntil > neo.clock) {
+		neo.ym.busyUntil = neoTimeLoaded(neo.ym.busyUntil);
+	}
+	// The calendar counts its seconds up when it's read, so this may be hours old: a year at most.
+	if (neo.rtc.secondStart > neo.clock || neo.clock - neo.rtc.secondStart > 366 * 86400 * SECOND) {
+		neo.rtc.secondStart = neo.clock;
+	}
+}
+
 static void machineLoaded(void) {
+	timesLoaded();
 	if (neo.line >= NEO_RESTART_END) {
 		neo.line = 0;
 	}

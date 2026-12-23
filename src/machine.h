@@ -201,6 +201,7 @@ extern uint8_t* neoWritePage[256];
 void neoEvents(void);                       // what's due at neo.clock (neo.clock >= neo.nextEvent)
 void neoScheduleEvent(uint64_t at);         // something new is due then
 void neoWatchdogKick(void);                 // a kick (or the Neo Geo CD's 0xff016f written): its count from 0
+uint64_t neoTimeLoaded(uint64_t at);       // a time from a state: neo.clock if it's over a second from it
 void neoResetPulled(unsigned clocks);       // the 68000's RESET instruction: /RESET pulled, then let go
 unsigned neoRaster(uint64_t clock);         // the LSPC's count of lines then (0x000-0x1ff)
 extern bool neoMameTiming;                  // the board started and run as MAME's is (neoTimingLikeMame)

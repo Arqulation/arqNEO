@@ -907,6 +907,8 @@ void neoCdLoaded(void) {
 	if (neoCd.drive.lba >= 0x40000000u) {
 		neoCd.drive.lba = leadout;
 	}
+	neoCd.drive.lastTick = neoTimeLoaded(neoCd.drive.lastTick);
+	neoCd.drive.nextTick = neoTimeLoaded(neoCd.drive.nextTick);
 }
 
 void neoCdTick(void) {
