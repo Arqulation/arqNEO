@@ -146,8 +146,11 @@ static unsigned programByte(uint32_t address) {
 	return address & 1 ? word & 0xff : word >> 8;
 }
 
+// A bank past every ROM reads open bus wherever it is, so one held to 128 MB reads the same; and the
+// window's reads (the bank plus up to 1 MB) then can't wrap past 4 GB back into the ROM. A bootleg's
+// register gives up to 0xfff00000.
 static void setBank(uint32_t base) {
-	neo.bankBase = base;
+	neo.bankBase = base > NEO_PART_MAX ? NEO_PART_MAX : base;
 	neoMapBank();
 }
 
