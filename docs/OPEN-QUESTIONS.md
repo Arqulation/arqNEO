@@ -25,10 +25,13 @@ that's not what was meant.
 - **A set's own BIOS.** Two sets bring BIOSes of their own. MAME loads the first of a set's choices;
   arqNEO loads the first it finds in the zip, so a zip missing that one still plays with another.
 - **.neo files.** The reader follows Geolith's (the header's layout, the P ROM's byte order, the ROMs
-  decrypted and laid out as MAME's regions are) and hasn't seen a real file: there are none here. It's
-  checked with files `neorun -neo` writes from MAME's sets. A program that's one of MAME's sets' names the
+  decrypted and laid out as MAME's regions are). A program that's one of MAME's sets' names the
   board and the controls; any other's board comes from the cartridge number and Geolith's tests of the
   program. The format has no place for a BIOS, so a set that brings its own plays with the system's.
+  TerraOnion's NeoBuilder 1.06's files of 254 sets were compared with the sets: it leaves out the blank end of a program (the
+  reader puts it back, knowing the set by it) and pads the M ROM differently. Three play differently for what's in the
+  file: one prototype's ADPCM-B samples aren't marked as such, one clone gets its parent's program, and one bootleg's
+  C ROMs are after 4 MB of nothing.
 - **The BIOS default.** MAME's first: Europe MVS Ver. 2 on the MVS, Asia on the AES; a Japanese one
   for the sets MAME starts on one (the mahjong games). The BIOS options pick any of MAME's.
 

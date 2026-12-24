@@ -114,15 +114,51 @@ static int controlsByNumber(uint32_t ngh) {
 	}
 }
 
-static void pickBoard(struct NeoGame* g, uint32_t ngh) {
-	const struct NeoRegionData* const p = &g->region[NEO_R_P];
-	uint32_t const crc = (uint32_t) mz_crc32(MZ_CRC32_INIT, p->data, p->size);
-	for (size_t i = 0; i < sizeof(knownPrograms) / sizeof(knownPrograms[0]) && !g->set; i++) {
-		for (int n = 0; knownPrograms[i].program == crc && n < NEO_SET_COUNT && !g->set; n++) {
+// The set with that program, or NULL.
+static const struct NeoSet* knownSet(uint32_t crc, uint32_t size) {
+	for (size_t i = 0; i < sizeof(knownPrograms) / sizeof(knownPrograms[0]); i++) {
+		if (knownPrograms[i].program != crc || knownPrograms[i].size != size) {
+			continue;
+		}
+		for (int n = 0; n < NEO_SET_COUNT; n++) {
 			if (neoSets[n].name == knownPrograms[i].set) {
-				g->set = &neoSets[n];
+				return &neoSets[n];
 			}
 		}
+	}
+	return NULL;
+}
+
+// The same for a file without the blank end of the set's program (TerraOnion's tool leaves it out), put back.
+static const struct NeoSet* trimmedSet(struct NeoRegionData* p) {
+	enum { STEP = 0x80000, MOST = 0x900000 };
+	static const uint8_t blanks[2] = {0xff, 0x00};
+	for (int b = 0; b < 2; b++) {
+		uint8_t blank[0x1000];
+		memset(blank, blanks[b], sizeof(blank));
+		mz_ulong crc = mz_crc32(MZ_CRC32_INIT, p->data, p->size);
+		for (uint32_t size = p->size; size < MOST;) {
+			uint32_t const n = sizeof(blank) - size % sizeof(blank);
+			crc = mz_crc32(crc, blank, n);
+			size += n;
+			const struct NeoSet* const set = size % STEP ? NULL : knownSet((uint32_t) crc, size);
+			uint8_t* const data = set ? realloc(p->data, size) : NULL;
+			if (data) {
+				memset(data + p->size, blanks[b], size - p->size);
+				p->data = data;
+				p->size = size;
+				return set;
+			}
+		}
+	}
+	return NULL;
+}
+
+static void pickBoard(struct NeoGame* g, uint32_t ngh) {
+	struct NeoRegionData* const p = &g->region[NEO_R_P];
+	g->set = knownSet((uint32_t) mz_crc32(MZ_CRC32_INIT, p->data, p->size), p->size);
+	if (!g->set) {
+		g->set = trimmedSet(p);
 	}
 	g->cart = g->set ? g->set->cart : (uint8_t) boardByNumber(g, ngh);
 	g->controls = (uint8_t) (g->set ? g->set->controls : controlsByNumber(ngh));
