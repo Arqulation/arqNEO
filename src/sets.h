@@ -127,6 +127,11 @@ bool neoGameLoad(struct NeoGame* g, const char* path);
 void neoGameFree(struct NeoGame* g);
 // The set whose zip has this name (a path; the folders and .zip are dropped), NULL for none.
 const struct NeoSet* neoSetByName(const char* path);
+// The set whose files are in the zip, by their CRCs; its name decides between sets with the same files and
+// in a zip of several versions. A clone's parent's zip is looked for beside it. NULL when it isn't one.
+// With another name, only some of a set's files and others besides (a hack) it gives that set, but
+// neoGameLoad then goes by the files' names.
+const struct NeoSet* neoSetIn(const char* path);
 // The CRC-32 of a name in lower case, as tools/mksets.py keeps names.
 uint32_t neoNameCrc(const char* name, size_t n);
 extern const char* const neoRegionNames[NEO_REGIONS];

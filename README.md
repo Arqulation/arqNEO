@@ -25,9 +25,11 @@ included (`docs/PLAN.md` has the order of the work).
 
 ## Sets
 
-arqNEO knows the sets by their MAME 0.289 names, one zip per set: the driver's, and the cartridges of
-MAME's software list (`hash/neogeo.xml`) that the driver doesn't have, home-made games mostly. A clone
-needs its parent's zip in the same folder. A file found by its name but not its CRC is used, and the
+arqNEO knows MAME 0.289's sets, one zip per set: the driver's, and the cartridges of MAME's software
+list (`hash/neogeo.xml`) that the driver doesn't have, home-made games mostly. A zip is known by the
+files in it, so it can have any name; the name decides between sets with the same files, and which
+version to play from a zip that holds several (the parent, if it says nothing). A clone needs its
+parent's zip in the same folder, under MAME's name. A file found by its name but not its CRC is used, and the
 core says how many there were; the files MAME marks as bad dumps are counted the same way. A file a set
 shares with another set is also found in that set's zip, in the same folder.
 

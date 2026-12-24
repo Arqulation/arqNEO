@@ -47,6 +47,177 @@ const struct NeoSet* neoSetByName(const char* path) {
 	return NULL;
 }
 
+struct Member {
+	uint32_t crc, size;
+	uint32_t name;
+};
+
+struct Members {
+	struct Member* list;
+	unsigned count;
+};
+
+static struct Members readMembers(const char* path) {
+	struct Members m = {NULL, 0};
+	struct NeoZip zip;
+	memset(&zip, 0, sizeof(zip));
+	if (!neoZipOpen(&zip, path)) {
+		return m;
+	}
+	mz_uint const files = mz_zip_reader_get_num_files(&zip.zip);
+	m.list = malloc((files ? files : 1) * sizeof(*m.list));
+	for (mz_uint i = 0; m.list && i < files; i++) {
+		mz_zip_archive_file_stat st;
+		if (mz_zip_reader_file_stat(&zip.zip, i, &st) && !st.m_is_directory && st.m_uncomp_size && st.m_uncomp_size <= UINT32_MAX) {
+			const char* const slash = strrchr(st.m_filename, '/');
+			const char* const base = slash ? slash + 1 : st.m_filename;
+			m.list[m.count++] = (struct Member) {(uint32_t) st.m_crc32, (uint32_t) st.m_uncomp_size, neoNameCrc(base, strlen(base))};
+		}
+	}
+	neoZipClose(&zip);
+	return m;
+}
+
+static bool hasFile(const struct Members* m, const struct NeoStep* s) {
+	for (unsigned i = 0; i < m->count; i++) {
+		if (m->list[i].crc == s->crc && m->list[i].size == s->fileSize) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static bool hasNamed(const struct Members* m, const struct NeoStep* s) {
+	for (unsigned i = 0; i < m->count; i++) {
+		if (m->list[i].name == s->name && m->list[i].size == s->fileSize) {
+			return true;
+		}
+	}
+	return false;
+}
+
+static const struct NeoSet* setNamed(uint32_t name) {
+	for (size_t i = 0; name && i < NEO_SET_COUNT; i++) {
+		if (neoSets[i].name == name) {
+			return &neoSets[i];
+		}
+	}
+	return NULL;
+}
+
+static bool lists(const struct NeoSet* set, const struct NeoStep* file) {
+	for (unsigned i = 0; set && i < set->count; i++) {
+		const struct NeoStep* const s = &neoSteps[set->first + i];
+		if (s->op == NEO_STEP_LOAD && s->crc == file->crc && s->fileSize == file->fileSize) {
+			return true;
+		}
+	}
+	return false;
+}
+
+// What a zip holds of a set's files.
+struct Held {
+	unsigned here;     // by their CRCs
+	unsigned own;      // of those, the ones its parent hasn't
+	unsigned program;  // of its own, P ROMs
+	unsigned named;    // by their names alone
+	unsigned lacking;  // in neither the zip nor its parent's
+};
+
+static struct Held heldOf(const struct NeoSet* set, const struct Members* zip, const char* path) {
+	struct Held h = {0, 0, 0, 0, 0};
+	const struct NeoSet* const parent = setNamed(set->parent);
+	struct Members beside = {NULL, 0};
+	bool looked = false;
+	for (unsigned i = 0; i < set->count; i++) {
+		const struct NeoStep* const s = &neoSteps[set->first + i];
+		if (s->op != NEO_STEP_LOAD || (s->flags & NEO_ROM_NODUMP)) {
+			continue;
+		}
+		if (hasFile(zip, s)) {
+			bool const own = !lists(parent, s);
+			h.here++;
+			h.own += own;
+			h.program += own && s->region == NEO_R_P;
+			continue;
+		}
+		h.named += hasNamed(zip, s);
+		if (set->parent && !looked) {
+			char where[4096 + 256];
+			looked = true;
+			if (neoZipFindBeside(path, set->parent, where, sizeof(where))) {
+				beside = readMembers(where);
+			}
+		}
+		h.lacking += !hasFile(&beside, s);
+	}
+	free(beside.list);
+	return h;
+}
+
+// The zip's files that are the set's.
+static unsigned explained(const struct NeoSet* set, const struct Members* zip) {
+	unsigned n = 0;
+	for (unsigned i = 0; i < zip->count; i++) {
+		struct NeoStep const file = {.crc = zip->list[i].crc, .fileSize = zip->list[i].size};
+		n += lists(set, &file);
+	}
+	return n;
+}
+
+// neoSetIn; `some`: only some of the set's files are in the zip, with others that aren't the set's, and
+// its name isn't the set's either.
+static const struct NeoSet* setIn(const char* path, bool* some) {
+	*some = false;
+	struct Members zip = readMembers(path);
+	const struct NeoSet* const named = neoSetByName(path);
+	struct Held const of = named ? heldOf(named, &zip, path) : (struct Held) {0, 0, 0, 0, 0};
+	if (of.here && (!of.lacking || of.program)) {
+		free(zip.list);
+		return named;
+	}
+	// `whole`: a set that's all there, one that every file in the zip is of before any other; then, for
+	// a zip of several versions, a parent; then the one with the most files. `part`: one with files
+	// missing, the most files first and then the fewest missing; its P ROM has to be there, the other
+	// ROMs being the same in a hack.
+	const struct NeoSet* whole = NULL;
+	const struct NeoSet* part = NULL;
+	struct Held wholeHeld = {0, 0, 0, 0, 0}, partHeld = {0, 0, 0, 0, 0};
+	bool wholeAll = false, partAll = false;
+	for (size_t i = 0; i < NEO_SET_COUNT; i++) {
+		const struct NeoSet* const set = &neoSets[i];
+		unsigned const files = explained(set, &zip);
+		struct Held const h = files ? heldOf(set, &zip, path) : (struct Held) {0, 0, 0, 0, 0};
+		if (!h.own) {
+			continue;
+		}
+		if (!h.lacking) {
+			bool const all = files == zip.count;
+			bool const better = !whole || (all != wholeAll ? all : !set->parent != !whole->parent ? !set->parent : h.here > wholeHeld.here);
+			if (better) {
+				whole = set;
+				wholeHeld = h;
+				wholeAll = all;
+			}
+		} else if (h.program && (!part || h.here > partHeld.here || (h.here == partHeld.here && h.lacking < partHeld.lacking))) {
+			part = set;
+			partHeld = h;
+			partAll = files == zip.count;
+		}
+	}
+	free(zip.list);
+	if (whole || of.here || of.named) {
+		return whole ? whole : named;
+	}
+	*some = part && !partAll;
+	return part;
+}
+
+const struct NeoSet* neoSetIn(const char* path) {
+	bool some;
+	return setIn(path, &some);
+}
+
 // A file's bytes spread over its region, `group` at a time with `skip` passed over after each.
 static void spread(struct NeoRegionData* r, const struct NeoStep* s, const uint8_t* data) {
 	uint32_t at = s->offset;
@@ -163,12 +334,11 @@ static int findElsewhere(const char* path, const struct NeoSet* set, uint32_t cr
 	return -1;
 }
 
-static bool loadListed(struct NeoGame* g, const char* path) {
+static bool loadListed(struct NeoGame* g, const char* path, const struct NeoSet* set) {
 	memset(g, 0, sizeof(*g));
-	g->set = neoSetByName(path);
+	g->set = set;
 	if (!g->set) {
-		snprintf(g->problem, sizeof(g->problem),
-			"this zip's name isn't one of the Neo Geo sets arqNEO knows (it knows them by their MAME 0.289 names)");
+		snprintf(g->problem, sizeof(g->problem), "this zip isn't one of the Neo Geo sets arqNEO knows (MAME 0.289's)");
 		return false;
 	}
 	g->cart = g->set->cart;
@@ -522,12 +692,16 @@ static bool sameShape(const struct NeoGame* g, const struct NeoSet* set) {
 }
 
 bool neoGameLoad(struct NeoGame* g, const char* path) {
-	if (loadListed(g, path)) {
+	// A zip with some of a set's files, others besides and a name that isn't the set's may be a hack of it: it
+	// isn't loaded as the set, whose other files could be in the zips beside it.
+	bool some;
+	const struct NeoSet* const in = setIn(path, &some);
+	const struct NeoSet* const set = in && !some ? in : neoSetByName(path);
+	if (loadListed(g, path, set)) {
 		return true;
 	}
 	// A set arqNEO doesn't know, or a plain cartridge's whose files aren't MAME's (another version of a
 	// home-made one): its files by their names. A set with a board of its own isn't tried so.
-	const struct NeoSet* const set = neoSetByName(path);
 	if (set && set->cart != NEO_CART_ROM) {
 		return false;
 	}
@@ -547,8 +721,9 @@ bool neoGameLoad(struct NeoGame* g, const char* path) {
 	} else {
 		char why[sizeof(g->problem)];
 		memcpy(why, g->problem, sizeof(why));
-		snprintf(g->problem, sizeof(g->problem), "this zip's name isn't one of the Neo Geo sets arqNEO knows (MAME 0.289's), and %.400s",
-			why);
+		snprintf(g->problem, sizeof(g->problem), "%s, and %.380s",
+			some ? "this zip has only some of the files of a Neo Geo set arqNEO knows (MAME 0.289's)"
+				 : "this zip isn't one of the Neo Geo sets arqNEO knows (MAME 0.289's)", why);
 	}
 	return false;
 }
