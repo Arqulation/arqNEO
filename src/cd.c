@@ -173,7 +173,9 @@ static inline uint8_t programByte(uint32_t a) {
 }
 
 static inline void setProgramByte(uint32_t a, uint8_t v) {
-	neoCd.program[(a & 0x1fffff) ^ 1] = v;
+	uint8_t* const at = &neoCd.program[(a & 0x1fffff) ^ 1];
+	neoCdTouch(at);
+	*at = v;
 }
 
 static inline uint16_t programWord(uint32_t a) {
@@ -194,6 +196,7 @@ static void setSpriteByte(uint32_t o, uint8_t v) {
 	o &= 0x3fffff;
 	unsigned const plane = spritePlane[o & 3];
 	uint8_t* const at = spritePixels(o);
+	neoCdTouch(at);
 	uint8_t const keep = (uint8_t) ~(1u << plane | 1u << (plane + 4));
 	for (unsigned x = 0; x < 8; x += 2) {
 		at[x >> 1] = (uint8_t) ((at[x >> 1] & keep) | ((v >> x) & 1) << plane | ((v >> (x + 1)) & 1) << (plane + 4));
@@ -209,6 +212,12 @@ static uint8_t spriteByte(uint32_t o) {
 		v |= (uint8_t) (((at[x >> 1] >> plane) & 1) << x | ((at[x >> 1] >> (plane + 4)) & 1) << (x + 1));
 	}
 	return v;
+}
+
+// A byte of the fix tiles' or the samples'.
+static inline void setRamByte(uint8_t* at, uint8_t v) {
+	neoCdTouch(at);
+	*at = v;
 }
 
 // The YM2610 reads the samples' RAM as it plays: it catches up before they change.
@@ -266,7 +275,7 @@ static void windowWrite(unsigned upper, unsigned lower, uint32_t address, uint16
 	case AREA_PCM:
 		if (neoCd.busPcm && lower) {
 			soundCatchUp();
-			neoCd.pcm[(uint32_t) neoCd.pcmBank << 19 | ((address >> 1) & 0x7ffff)] = (uint8_t) data;
+			setRamByte(&neoCd.pcm[(uint32_t) neoCd.pcmBank << 19 | ((address >> 1) & 0x7ffff)], (uint8_t) data);
 		}
 		break;
 	case AREA_Z80:
@@ -276,7 +285,7 @@ static void windowWrite(unsigned upper, unsigned lower, uint32_t address, uint16
 		break;
 	case AREA_FIX:
 		if (neoCd.busFix && lower) {
-			neoCd.fix[(address >> 1) & 0x1ffff] = (uint8_t) data;
+			setRamByte(&neoCd.fix[(address >> 1) & 0x1ffff], (uint8_t) data);
 		}
 		break;
 	}
@@ -324,13 +333,13 @@ static void dmaWord(int dest, uint32_t* at, uint16_t data) {
 		break;
 	}
 	case DEST_PCM:
-		neoCd.pcm[(uint32_t) neoCd.pcmBank << 19 | ((a >> 1) & 0x7ffff)] = (uint8_t) data;
+		setRamByte(&neoCd.pcm[(uint32_t) neoCd.pcmBank << 19 | ((a >> 1) & 0x7ffff)], (uint8_t) data);
 		break;
 	case DEST_Z80:
 		neoCd.z80[(a >> 1) & 0xffff] = (uint8_t) data;
 		break;
 	case DEST_FIX:
-		neoCd.fix[(a >> 1) & 0x1ffff] = (uint8_t) data;
+		setRamByte(&neoCd.fix[(a >> 1) & 0x1ffff], (uint8_t) data);
 		break;
 	}
 	*at = a + 2;
@@ -1170,9 +1179,13 @@ static void regWrite(unsigned upper, unsigned lower, unsigned a, uint16_t data) 
 
 void neoCdMapProgram(void) {
 	neoReadPage[0x00] = (neo.latch & NEO_LATCH_CART_VECTORS) ? neoCd.program : NULL;
-	neoWritePage[0x00] = neoCd.program;
-	for (unsigned p = 1; p < 0x20; p++) {
-		neoReadPage[p] = neoWritePage[p] = neoCd.program + (p << 16);
+	for (unsigned p = 0; p < 0x20; p++) {
+		uint8_t* const page = neoCd.program + (p << 16);
+		if (p) {
+			neoReadPage[p] = page;
+		}
+		// One to be kept first (for a quick state) is written through neoCdWrite.
+		neoWritePage[p] = neoCdUnkept[(size_t) (page - neoCd.fix) >> 16] ? NULL : page;
 	}
 }
 
@@ -1205,6 +1218,7 @@ bool neoCdWrite(unsigned upper, unsigned lower, uint32_t address, uint16_t data)
 	if (address < 0x300000) {
 		if (address < 0x200000) {
 			uint8_t* const at = neoCd.program + (address & 0x1ffffe);
+			neoCdTouch(at);
 			if (upper) {
 				at[1] = (uint8_t) (data >> 8);
 			}
@@ -1249,6 +1263,7 @@ bool neoCdZ80Held(void) {
 
 void neoCdPower(void) {
 	makeKernel();
+	neoCdKeepAll();
 	memset(&neoCd, 0, offsetof(struct NeoCd, backup));
 	memset(neoCd.z80, 0, sizeof(neoCd) - offsetof(struct NeoCd, z80));
 	neoCd.busZ80 = 1;  // the Z80 waits for the BIOS

@@ -1291,6 +1291,7 @@ void neoUnload(void) {
 	memset(slotRoms, 0, sizeof(slotRoms));
 	boardSlots = 0;
 	neoCdClose();
+	neoCdQuickForget();
 	neoBiosFree(&neoBios);
 	free(neoRoms.sfixRows);
 	memset(&neoRoms, 0, sizeof(neoRoms));
@@ -1412,22 +1413,34 @@ void neoSetMode(int mode, bool threads) {
 // The 68000's RAM, through its write pages (RAM is all that's written there directly; ROM's pages
 // have none). Words are in the host's byte order, little-endian here as elsewhere: an address's byte is
 // at its offset with bit 0 flipped.
-bool neoPeek(uint32_t address, uint8_t* value) {
+static uint8_t* ramByte(uint32_t address) {
 	address &= 0xffffff;
-	if (!loaded || address >= 0x200000 || !neoWritePage[address >> 16]) {
-		return false;
+	if (!loaded || address >= 0x200000) {
+		return NULL;
 	}
-	*value = neoWritePage[address >> 16][(address & 0xffff) ^ 1];
-	return true;
+	if (neoRoms.cd) {
+		return &neoCd.program[address ^ 1];  // (a page may be out for a quick state: src/cdquick.c)
+	}
+	return neoWritePage[address >> 16] ? &neoWritePage[address >> 16][(address & 0xffff) ^ 1] : NULL;
+}
+
+bool neoPeek(uint32_t address, uint8_t* value) {
+	const uint8_t* const at = ramByte(address);
+	if (at) {
+		*value = *at;
+	}
+	return at;
 }
 
 bool neoPoke(uint32_t address, uint8_t value) {
-	address &= 0xffffff;
-	if (!loaded || address >= 0x200000 || !neoWritePage[address >> 16]) {
-		return false;
+	uint8_t* const at = ramByte(address);
+	if (at) {
+		if (neoRoms.cd) {
+			neoCdTouch(at);
+		}
+		*at = value;
 	}
-	neoWritePage[address >> 16][(address & 0xffff) ^ 1] = value;
-	return true;
+	return at;
 }
 
 uint8_t* neoWorkRam(void) {
@@ -1443,6 +1456,7 @@ uint8_t* neoProgramRam(void) {
 
 static const char stateTag[8] = "arqNEO4";
 static const char cdStateTag[8] = "arqNCD3";
+static const char cdQuickTag[8] = "arqNCDQ";  // src/cdquick.c's
 
 static const char* tag(void) {
 	return neoRoms.cd ? cdStateTag : stateTag;
@@ -1469,9 +1483,9 @@ size_t neoStateSize(void) {
 		cdSize();
 }
 
-void neoStateSave(void* data) {
+static void stateSave(void* data, bool quick) {
 	uint8_t* p = data;
-	memcpy(p, tag(), sizeof(stateTag));
+	memcpy(p, quick ? cdQuickTag : tag(), sizeof(stateTag));
 	p += sizeof(stateTag);
 	memcpy(p, &neo, machineSize());
 	p += machineSize();
@@ -1490,7 +1504,19 @@ void neoStateSave(void* data) {
 			p += chipStateSize[slot];
 		}
 	}
-	memcpy(p, &neoCd, cdSize());
+	if (quick) {
+		neoCdQuickSave(p);
+	} else {
+		memcpy(p, &neoCd, cdSize());
+	}
+}
+
+void neoStateSave(void* data) {
+	stateSave(data, false);
+}
+
+void neoStateSaveQuick(void* data) {
+	stateSave(data, neoRoms.cd);
 }
 
 // What a state's machine indexes memory with kept inside it, whatever the file says, as the board's
@@ -1578,7 +1604,11 @@ static void machineLoaded(void) {
 
 bool neoStateLoad(const void* data, size_t size) {
 	const uint8_t* p = data;
-	if (!loaded || size < neoStateSize() || memcmp(p, tag(), sizeof(stateTag))) {
+	if (!loaded || size < neoStateSize()) {
+		return false;
+	}
+	bool const quick = neoRoms.cd && !memcmp(p, cdQuickTag, sizeof(stateTag));
+	if (quick ? !neoCdQuickGood(p + neoStateSize() - cdSize()) : memcmp(p, tag(), sizeof(stateTag)) != 0) {
 		return false;
 	}
 	p += sizeof(stateTag);
@@ -1612,7 +1642,12 @@ bool neoStateLoad(const void* data, size_t size) {
 	if (chipStateSize[neo.slot]) {
 		neoCartStateLoad(chipState[neo.slot]);
 	}
-	memcpy(&neoCd, p, cdSize());
+	if (quick) {
+		neoCdQuickLoad(p);
+	} else if (neoRoms.cd) {
+		neoCdKeepAll();
+		memcpy(&neoCd, p, cdSize());
+	}
 	if (neoRoms.cd) {
 		neoCdLoaded();
 	}

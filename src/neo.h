@@ -168,6 +168,9 @@ enum { NEO_MUTE_FM = 1, NEO_MUTE_SSG = 2, NEO_MUTE_ADPCM_A = 4, NEO_MUTE_ADPCM_B
 void neoSoundMute(unsigned mask);
 size_t neoStateSize(void);
 void neoStateSave(void* data);
+// One only for neoStateLoad in this process, soon: a disc's is made much faster (src/cdquick.c), and can't
+// be loaded once 32 more are made. The same size.
+void neoStateSaveQuick(void* data);
 bool neoStateLoad(const void* data, size_t size);
 
 #endif

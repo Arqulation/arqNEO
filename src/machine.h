@@ -286,6 +286,24 @@ struct NeoCd {
 };
 extern struct NeoCd neoCd;
 
+// src/cdquick.c: quick states of it, for run-ahead. The RAM from fix on is in 64 KB blocks; one not kept
+// since the last quick state is kept before it's written, by neoCdTouch.
+enum { NEO_CD_BLOCKS = 114 };
+extern uint8_t neoCdUnkept[NEO_CD_BLOCKS];
+void neoCdKeep(unsigned block);
+void neoCdKeepAll(void);                    // before all of it is written
+size_t neoCdQuickSize(void);
+void neoCdQuickSave(uint8_t* p);
+bool neoCdQuickGood(const uint8_t* p);      // whether it can be loaded
+void neoCdQuickLoad(const uint8_t* p);
+void neoCdQuickForget(void);                // none can be loaded any more
+static inline void neoCdTouch(const uint8_t* at) {
+	unsigned const block = (unsigned) ((size_t) (at - neoCd.fix) >> 16);
+	if (__builtin_expect(neoCdUnkept[block], 0)) {
+		neoCdKeep(block);
+	}
+}
+
 // src/cd.c
 extern void (*neoCdTrace)(uint64_t clock, const uint8_t* command, const uint8_t* response);  // tools only:
                                             // each command the drive takes, and its answer (5 bytes each)

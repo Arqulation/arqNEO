@@ -861,11 +861,20 @@ size_t retro_serialize_size(void) {
 	return neoStateSize();
 }
 
+// What a state is for, from a newer libretro.h than the one here: enum retro_savestate_context's.
+enum { GET_SAVESTATE_CONTEXT = 72 | RETRO_ENVIRONMENT_EXPERIMENTAL, RUNAHEAD_SAME_INSTANCE = 1 };
+
 bool retro_serialize(void* data, size_t size) {
 	if (!loaded || size < neoStateSize()) {
 		return false;
 	}
-	neoStateSave(data);
+	// Run-ahead's states (and preemptive frames') are only for this core as it runs, and made every frame.
+	int context = 0;
+	if (environ_cb(GET_SAVESTATE_CONTEXT, &context) && context == RUNAHEAD_SAME_INSTANCE) {
+		neoStateSaveQuick(data);
+	} else {
+		neoStateSave(data);
+	}
 	return true;
 }
 
