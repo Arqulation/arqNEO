@@ -326,10 +326,38 @@ static void setClock(void) {
 	}
 }
 
+// A disc's work RAM as the frontend has it: bytes in the 68000's order (a word's high byte first), as the
+// core the Neo Geo CD's achievement sets are made with gives them (docs/notes/fbneo.md). A copy, made
+// after each frame and each load; what the frontend writes to it goes to the machine before the next.
+static uint8_t discRam[0x10000];
+
+static void discRamOut(void) {
+	if (!disc) {
+		return;
+	}
+	const uint16_t* const ram = (const uint16_t*) neoWorkRam();
+	for (size_t i = 0; i < sizeof(discRam) / 2; i++) {
+		discRam[i * 2] = (uint8_t) (ram[i] >> 8);
+		discRam[i * 2 + 1] = (uint8_t) ram[i];
+	}
+}
+
+static void discRamIn(void) {
+	if (!disc) {
+		return;
+	}
+	// All of it: what the frontend left alone is what the machine has.
+	uint16_t* const ram = (uint16_t*) neoWorkRam();
+	for (size_t i = 0; i < sizeof(discRam) / 2; i++) {
+		ram[i] = (uint16_t) (discRam[i * 2] << 8 | discRam[i * 2 + 1]);
+	}
+}
+
 void retro_reset(void) {
 	if (loaded) {
 		hiscoreReset();
 		neoPower();
+		discRamOut();
 	}
 }
 
@@ -513,15 +541,15 @@ static void setSpeedAndLayers(void) {
 }
 
 // The work RAM for achievements and cheat search: 64 KB at 0x100000, and on the Neo Geo CD the 2 MB of
-// program RAM around it, as the 68000 sees them. Words are in the host's order, as other 68000 cores keep
-// them: the cartridge achievement sets were made with a core that gives the same 64 KB the same way, and
-// for the Neo Geo CD rcheevos looks up 0x100000-0x10ffff in the map (docs/notes/fbneo.md).
+// program RAM around it. A cartridge's words are in the host's order, as the core its achievement sets
+// were made with gives them, and so is the program RAM; a disc's work RAM is discRam. For the Neo Geo CD
+// rcheevos looks up 0x100000-0x10ffff in the map, and takes the first part that has it.
 static void setMemoryMap(void) {
 	static struct retro_memory_descriptor descriptors[2];
 	static struct retro_memory_map map = { descriptors, 0 };
 	memset(descriptors, 0, sizeof(descriptors));
 	if (disc) {
-		descriptors[0] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM, neoWorkRam(), 0, 0x100000, 0, 0, 0x10000, "W" };
+		descriptors[0] = (struct retro_memory_descriptor) { RETRO_MEMDESC_SYSTEM_RAM | RETRO_MEMDESC_BIGENDIAN, discRam, 0, 0x100000, 0, 0, 0x10000, "W" };
 		descriptors[1] = (struct retro_memory_descriptor) { 0, neoProgramRam(), 0, 0x000000, 0, 0, 0x200000, "P" };
 		map.num_descriptors = 2;
 	} else {
@@ -568,6 +596,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	neoCardInsert(!optionIs(environ_cb, "arq_neo_memory_card", "disabled"));
 	setDescriptors();
 	showOptions();
+	discRamOut();
 	setMemoryMap();
 	bool achievements = true;
 	environ_cb(RETRO_ENVIRONMENT_SET_SUPPORT_ACHIEVEMENTS, &achievements);
@@ -839,6 +868,7 @@ void retro_run(void) {
 	}
 	input_poll_cb();
 	readInput();
+	discRamIn();
 	applyCheats();
 	// A frame the frontend won't show (run-ahead's, or netplay catching up) isn't drawn.
 	int shown = RETRO_AV_ENABLE_VIDEO;
@@ -847,6 +877,7 @@ void retro_run(void) {
 		environ_cb(RETRO_ENVIRONMENT_GET_CAN_DUPE, &dupe) && dupe);
 	neoRunFrame();
 	hiscoreFrame();
+	discRamOut();
 	if (!neoPictureSkipped && optionIs(environ_cb, "arq_neo_displays", "enabled")) {
 		neoDrawDisplays(cropSides, cropLines);
 	}
@@ -879,7 +910,11 @@ bool retro_serialize(void* data, size_t size) {
 }
 
 bool retro_unserialize(const void* data, size_t size) {
-	return loaded && neoStateLoad(data, size);
+	if (!loaded || !neoStateLoad(data, size)) {
+		return false;
+	}
+	discRamOut();
+	return true;
 }
 
 void* retro_get_memory_data(unsigned id) {
@@ -887,7 +922,7 @@ void* retro_get_memory_data(unsigned id) {
 		return neoSaveData();
 	}
 	if (id == RETRO_MEMORY_SYSTEM_RAM && loaded) {
-		return neoWorkRam();
+		return disc ? discRam : neoWorkRam();
 	}
 	return NULL;
 }

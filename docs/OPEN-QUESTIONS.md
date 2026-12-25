@@ -47,8 +47,12 @@ that's not what was meant.
   within half a dB. arqNEO makes them level: the SSG at 0.73 beside the DAC's 0.98. MAME has the SSG
   1.2 dB louder (its 2015 weight, matched by ear to an MV-2F). Every ratio against FM takes the YM2610's
   carrier to fill 13 bits of the DAC's 16, which is the emulators' reading, not Yamaha's. Boards differ:
-  a recording of an MV-1FS has the SSG 2 to 3 dB louder, and the MV-1FZ's mono mix puts it about 6 dB
-  quieter.
+  the same comparison with an MV-1FS has its FM 3 dB and ADPCM-B 1.7 dB quieter beside the SSG, and the
+  MV-1FZ's mono mix puts it about 6 dB quieter.
+- **ADPCM's level.** One ADPCM-A channel at full is 3.75 times an FM carrier (ymfm's), ADPCM-B 4 times.
+  The MiSTer core has ADPCM-B the same, level with the AES's recording, and since 2024 ADPCM-A at 3.62,
+  set by that recording: 0.3 dB below arqNEO's, about what the chart can show (the recording had it 1.9
+  dB over the core's earlier 3.0, which is 3.75).
 - **The timers' start.** A YM2610 timer counts samples, so on the chip a start takes effect at a
   sample's edge. arqNEO counts the period from the write, as ymfm and MAME do (timer B less the samples
   its free-running prescaler has counted), which keeps it in step with MAME; where the chip's edges
@@ -242,9 +246,11 @@ arqNEO parts from both, it's said here.
   (DOGE): Furrtek's trace of NEO-MGA-T latches it there, cleared at reset. It counts while 0xff016f is
   0, as Geolith and the MiSTer core have it, and its count is held at 0 while it's 1; the BIOS writes 1
   before its long DMA copies and 0 after. So it's on from power. The trace's polarities aren't
-  verified (its own note), and read literally they'd be the other way round, which the BIOS's use
-  doesn't fit. MAME has no watchdog on the CD and takes 0xff016f as the enable of writes to the
-  transfer area, a gate that neither MAME nor the MiSTer core keeps.
+  verified (its own note), and read literally they'd be the other way round, which the BIOSes rule out:
+  run that way, the front loader's, the top loader's and the CDZ's are all reset every 15 frames, over and
+  over, and never start; run this way none is reset, though the CDZ's holds it at 1 for longer than the
+  watchdog's 8 frames at times (0.34 s). MAME has no watchdog on the CD and takes 0xff016f as the enable
+  of writes to the transfer area, a gate that neither MAME nor the MiSTer core keeps.
 - **CD audio.** The drive puts each sector's samples where its clock is, and the mixer plays them two
   sectors later, at the YM2610's rate through a 16-tap windowed sinc, added to the YM2610's samples.
   Geolith's mixer reads sectors as it needs them, at the output rate. The board has no volume for it

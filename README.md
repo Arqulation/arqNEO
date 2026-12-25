@@ -89,8 +89,9 @@ own BIOS can't share a board.
 - **Cheats and achievements**: cheat codes of an address and a byte or word (`10FD82:01`,
   `10FD82:0101`, or with a space for the colon; several joined by `+`), written before each frame. The
   68000's 64 KB of work RAM (0x100000) is the system RAM, and in the memory map with the Neo Geo CD's
-  2 MB program RAM, for RetroAchievements and the frontend's cheat search; words are in the host's
-  byte order, as other 68000 cores keep them.
+  2 MB program RAM, for RetroAchievements and the frontend's cheat search; a cartridge's
+  words are in the host's byte order and a disc's work RAM in the 68000's, each as the core its
+  achievement sets are made with has them.
 - **Not here**: the hacks and homebrew that only FinalBurn Neo's lists know (the core takes MAME's
   sets; any other cartridge loads by its files' names), and a debugger beyond the layer switches.
 
