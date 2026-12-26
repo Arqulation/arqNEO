@@ -191,6 +191,20 @@ static int chosenBios(int system) {
 	return -1;
 }
 
+// What reading the controls keeps from frame to frame: the dials' and the trackball's counts, and the
+// frames counted for the turbo buttons. A state carries it after the machine's, so frames run ahead and
+// then taken back leave no trace in it.
+static const char inputTag[4] = "INP1";
+static struct {
+	char tag[4];
+	uint32_t turboFrame;
+	uint8_t dial[2], trackball[2];
+} inputKept;
+
+static void inputReset(void) {
+	memset(&inputKept, 0, sizeof(inputKept));
+}
+
 // Whether the board leaves the left stick free: a dial's or a trackball's cabinet has it.
 static bool stickFree(void) {
 	return disc || (neoControls() != NEO_CONTROLS_DIAL && neoControls() != NEO_CONTROLS_TRACKBALL);
@@ -618,6 +632,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	}
 	loaded = true;
 	system_ = system;
+	inputReset();
 	disc = isDisc;
 	neoCardInsert(!optionIs(environ_cb, "arq_neo_memory_card", "disabled"));
 	setDescriptors();
@@ -664,9 +679,6 @@ unsigned retro_get_region(void) {
 	return RETRO_REGION_NTSC;
 }
 
-// The dials' and the trackball's counts, kept from frame to frame.
-static uint8_t dialCount[2], trackballCount[2];
-
 // An analog stick's push as a count a frame, up to most either way.
 static int stickCount(unsigned port, unsigned axis, int most) {
 	int const v = input_state_cb(port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT, axis);
@@ -697,9 +709,6 @@ static void readMahjong(void) {
 	}
 }
 
-// Counts frames for the turbo buttons.
-static unsigned turboFrame;
-
 // The buttons the Turbo Buttons option names.
 static uint8_t turboButtons(void) {
 	static const struct {
@@ -724,7 +733,7 @@ static void readInput(void) {
 	// A turbo button is held for the rate's frames, then let go for as many.
 	const char* const rate = optionValue(environ_cb, "arq_neo_turbo_rate");
 	unsigned const frames = rate && atoi(rate) > 0 ? (unsigned) atoi(rate) : 2;
-	uint8_t const released = (turboFrame++ / frames) & 1 ? turboButtons() : 0;
+	uint8_t const released = (inputKept.turboFrame++ / frames) & 1 ? turboButtons() : 0;
 	bool const useCombos = combos(), useStick = stickDpad();
 	for (unsigned p = 0; p < players; p++) {
 		static const struct {
@@ -771,19 +780,19 @@ static void readInput(void) {
 		readMahjong();
 		break;
 	case NEO_CONTROLS_DIAL:
-		dialCount[0] = (uint8_t) (dialCount[0] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X));
+		inputKept.dial[0] = (uint8_t) (inputKept.dial[0] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X));
 		for (unsigned p = 0; p < 2; p++) {
-			dialCount[p] = (uint8_t) (dialCount[p] + stickCount(p, RETRO_DEVICE_ID_ANALOG_X, 6));
-			neoInput.dial[p] = dialCount[p];
+			inputKept.dial[p] = (uint8_t) (inputKept.dial[p] + stickCount(p, RETRO_DEVICE_ID_ANALOG_X, 6));
+			neoInput.dial[p] = inputKept.dial[p];
 		}
 		break;
 	case NEO_CONTROLS_TRACKBALL:
-		trackballCount[0] = (uint8_t) (trackballCount[0] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) +
+		inputKept.trackball[0] = (uint8_t) (inputKept.trackball[0] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_X) +
 			stickCount(0, RETRO_DEVICE_ID_ANALOG_X, 8));
-		trackballCount[1] = (uint8_t) (trackballCount[1] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y) +
+		inputKept.trackball[1] = (uint8_t) (inputKept.trackball[1] + input_state_cb(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_Y) +
 			stickCount(0, RETRO_DEVICE_ID_ANALOG_Y, 8));
-		neoInput.trackball[0] = trackballCount[0];
-		neoInput.trackball[1] = trackballCount[1];
+		neoInput.trackball[0] = inputKept.trackball[0];
+		neoInput.trackball[1] = inputKept.trackball[1];
 		break;
 	case NEO_CONTROLS_PANEL:
 		if (input_state_cb(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L)) {
@@ -917,14 +926,14 @@ void retro_run(void) {
 }
 
 size_t retro_serialize_size(void) {
-	return neoStateSize();
+	return neoStateSize() + sizeof(inputKept);
 }
 
 // What a state is for, from a newer libretro.h than the one here: enum retro_savestate_context's.
 enum { GET_SAVESTATE_CONTEXT = 72 | RETRO_ENVIRONMENT_EXPERIMENTAL, RUNAHEAD_SAME_INSTANCE = 1 };
 
 bool retro_serialize(void* data, size_t size) {
-	if (!loaded || size < neoStateSize()) {
+	if (!loaded || size < retro_serialize_size()) {
 		return false;
 	}
 	// Run-ahead's states (and preemptive frames') are only for this core as it runs, and made every frame.
@@ -934,12 +943,19 @@ bool retro_serialize(void* data, size_t size) {
 	} else {
 		neoStateSave(data);
 	}
+	memcpy(inputKept.tag, inputTag, sizeof(inputTag));
+	memcpy((uint8_t*) data + neoStateSize(), &inputKept, sizeof(inputKept));
 	return true;
 }
 
 bool retro_unserialize(const void* data, size_t size) {
 	if (!loaded || !neoStateLoad(data, size)) {
 		return false;
+	}
+	// A state from 1.5 or before ends with the machine's: the counts then go on from where they are.
+	const uint8_t* const kept = (const uint8_t*) data + neoStateSize();
+	if (size >= retro_serialize_size() && !memcmp(kept, inputTag, sizeof(inputTag))) {
+		memcpy(&inputKept, kept, sizeof(inputKept));
 	}
 	discRamOut();
 	return true;
