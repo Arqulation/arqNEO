@@ -15,6 +15,7 @@
 #include "hiscore.h"
 #include "libretro.h"
 #include "options.h"
+#include "stickdpad.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -101,6 +102,9 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"Shows what an MVS cabinet's own displays do, over the bottom of the picture: each player's credits, and on "
 		"a multi-slot board the slot the marquee lights.",
 		NULL, "video", { { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "disabled" },
+	{ "arq_neo_left_stick_dpad", "Left Stick as D-Pad", NULL,
+		"The left stick presses the D-pad too. Off: the game ignores the left stick.", NULL, "input",
+		{ { "disabled", "Off" }, { "enabled", "On" }, { NULL, NULL } }, "enabled" },
 	{ "arq_neo_turbo", "Turbo Buttons", NULL,
 		"The buttons that fire again and again while held.",
 		NULL, "input", { { "disabled", "Off" }, { "a", "A" }, { "b", "B" }, { "c", "C" }, { "d", "D" }, { "ab", "A and B" },
@@ -187,6 +191,11 @@ static int chosenBios(int system) {
 	return -1;
 }
 
+// Whether the board leaves the left stick free: a dial's or a trackball's cabinet has it.
+static bool stickFree(void) {
+	return disc || (neoControls() != NEO_CONTROLS_DIAL && neoControls() != NEO_CONTROLS_TRACKBALL);
+}
+
 // Only the options for the system played, or all of them without a game (the system's and the Neo Geo
 // CD's).
 static bool showOptions(void) {
@@ -201,6 +210,8 @@ static bool showOptions(void) {
 			show = !loaded || disc;
 		} else if (!strcmp(d->key, "arq_neo_memory_card") || !strcmp(d->key, "arq_neo_hiscores")) {
 			show = !loaded || !disc;
+		} else if (!strcmp(d->key, "arq_neo_left_stick_dpad")) {
+			show = !loaded || stickFree();
 		} else if (!strcmp(d->key, "arq_neo_turbo_rate")) {
 			show = !optionIs(environ_cb, "arq_neo_turbo", "disabled");
 		} else if (!strcmp(d->key, "arq_neo_cpu_clock") || !strcmp(d->key, "arq_neo_crop") || !strcmp(d->key, "arq_neo_turbo")
@@ -387,6 +398,11 @@ void retro_reset(void) {
 	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2, "Service Coin (MVS)" }, \
 	{ 0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2, "Test Button (MVS)" },
 
+// Whether the left stick presses the D-pad.
+static bool stickDpad(void) {
+	return stickFree() && !optionIs(environ_cb, "arq_neo_left_stick_dpad", "disabled");
+}
+
 // Whether the Button Combos option is on and the board leaves L, R, L3 and R3 free.
 static bool combos(void) {
 	return optionIs(environ_cb, "arq_neo_macros", "enabled")
@@ -479,7 +495,7 @@ static void setDescriptors(void) {
 		{ RETRO_DEVICE_ID_JOYPAD_L3, "A+B+C" }, { RETRO_DEVICE_ID_JOYPAD_R3, "B+C+D" },
 	};
 	bool const slotButtons = !disc && neoSlots() > 1 && neoControls() != NEO_CONTROLS_PANEL;
-	if (slotButtons || combos()) {
+	if (slotButtons || combos() || stickDpad()) {
 		static struct retro_input_descriptor more[96];
 		size_t const most = sizeof(more) / sizeof(more[0]) - 1;
 		size_t n = 0;
@@ -494,6 +510,16 @@ static void setDescriptors(void) {
 		for (unsigned p = 0; combos() && p < players; p++) {
 			for (size_t i = 0; i < sizeof(comboButtons) / sizeof(comboButtons[0]) && n < most; i++) {
 				more[n++] = (struct retro_input_descriptor) { p, RETRO_DEVICE_JOYPAD, 0, comboButtons[i].id, comboButtons[i].description };
+			}
+		}
+		// The left stick, for each player with a joystick.
+		size_t const listed = n;
+		for (size_t i = 0; stickDpad() && i < listed && n + 2 <= most; i++) {
+			if (more[i].device == RETRO_DEVICE_JOYPAD && more[i].id == RETRO_DEVICE_ID_JOYPAD_LEFT) {
+				more[n++] = (struct retro_input_descriptor) { more[i].port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+					RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
+				more[n++] = (struct retro_input_descriptor) { more[i].port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+					RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
 			}
 		}
 		more[n] = (struct retro_input_descriptor) {0, 0, 0, 0, NULL};
@@ -699,7 +725,7 @@ static void readInput(void) {
 	const char* const rate = optionValue(environ_cb, "arq_neo_turbo_rate");
 	unsigned const frames = rate && atoi(rate) > 0 ? (unsigned) atoi(rate) : 2;
 	uint8_t const released = (turboFrame++ / frames) & 1 ? turboButtons() : 0;
-	bool const useCombos = combos();
+	bool const useCombos = combos(), useStick = stickDpad();
 	for (unsigned p = 0; p < players; p++) {
 		static const struct {
 			unsigned id;
@@ -710,8 +736,9 @@ static void readInput(void) {
 			{RETRO_DEVICE_ID_JOYPAD_B, NEO_A}, {RETRO_DEVICE_ID_JOYPAD_A, NEO_B},
 			{RETRO_DEVICE_ID_JOYPAD_Y, NEO_C}, {RETRO_DEVICE_ID_JOYPAD_X, NEO_D},
 		};
+		unsigned const stick = useStick ? stickDpadHeld(input_state_cb, p) : 0;
 		for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-			if (input_state_cb(p, RETRO_DEVICE_JOYPAD, 0, map[i].id)) {
+			if (input_state_cb(p, RETRO_DEVICE_JOYPAD, 0, map[i].id) || (stick >> map[i].id & 1)) {
 				neoInput.joypad[p] |= map[i].bit;
 			}
 		}
@@ -855,9 +882,10 @@ void retro_run(void) {
 	setCdSpeed();
 	setMode();
 	setSpeedAndLayers();
-	static bool combosWere;
-	if (combos() != combosWere) {
-		combosWere = !combosWere;
+	static bool combosWere, stickWas;
+	if (combos() != combosWere || stickDpad() != stickWas) {
+		combosWere = combos();
+		stickWas = stickDpad();
 		setDescriptors();
 	}
 	unsigned const sides = cropSides, lines = cropLines;
