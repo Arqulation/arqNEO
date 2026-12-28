@@ -78,8 +78,9 @@ own BIOS can't share a board.
   MVS and Select on the AES; the left stick presses the D-pad too, unless Left Stick as D-Pad is off;
   L2 is the MVS's service coin and R2 its test button. The four-player board takes four pads; the
   mahjong panel the keyboard (A-N, Left Alt Pon, Space Chi, Left Ctrl Kan, Z Ron, Left Shift Reach, 1
-  Start); the dial and the trackball the mouse or the left stick, which is then no D-pad; a board's
-  own panel the pad, with L, R and R3 its operator's menu, clear credit and hopper out. On a
+  Start); the dial and the trackball the mouse or the left stick, which for the dial presses the D-pad
+  too (the game's own setting chooses the one it reads) and for the trackball doesn't; a board's own
+  panel the pad, with L, R and R3 its operator's menu, clear credit and hopper out. On a
   multi-slot board R and L are its next and previous game buttons. With Button Combos on, L is A+B, R
   C+D, L3 A+B+C and R3 B+C+D (not on boards that use those buttons).
 - **Saves**: the frontend's save file holds the MVS's battery-backed RAM, the memory card and the

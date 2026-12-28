@@ -205,9 +205,10 @@ static void inputReset(void) {
 	memset(&inputKept, 0, sizeof(inputKept));
 }
 
-// Whether the board leaves the left stick free: a dial's or a trackball's cabinet has it.
+// Whether the left stick may press the D-pad: not where it's the trackball. Where it's the dial it does
+// both, as the dial's cabinet has a joystick too and the game's own setting chooses which one it reads.
 static bool stickFree(void) {
-	return disc || (neoControls() != NEO_CONTROLS_DIAL && neoControls() != NEO_CONTROLS_TRACKBALL);
+	return disc || neoControls() != NEO_CONTROLS_TRACKBALL;
 }
 
 // Only the options for the system played, or all of them without a game (the system's and the Neo Geo
@@ -526,12 +527,20 @@ static void setDescriptors(void) {
 				more[n++] = (struct retro_input_descriptor) { p, RETRO_DEVICE_JOYPAD, 0, comboButtons[i].id, comboButtons[i].description };
 			}
 		}
-		// The left stick, for each player with a joystick.
+		// The left stick, for each player with a joystick. The dial's list has its left and right already.
+		bool const dials = !disc && neoControls() == NEO_CONTROLS_DIAL;
 		size_t const listed = n;
+		for (size_t i = 0; stickDpad() && dials && i < listed; i++) {
+			if (more[i].device == RETRO_DEVICE_ANALOG) {
+				more[i].description = more[i].port ? "Dial, Left / Right" : "Dial (or the mouse), Left / Right";
+			}
+		}
 		for (size_t i = 0; stickDpad() && i < listed && n + 2 <= most; i++) {
 			if (more[i].device == RETRO_DEVICE_JOYPAD && more[i].id == RETRO_DEVICE_ID_JOYPAD_LEFT) {
-				more[n++] = (struct retro_input_descriptor) { more[i].port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
-					RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
+				if (!dials) {
+					more[n++] = (struct retro_input_descriptor) { more[i].port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
+						RETRO_DEVICE_ID_ANALOG_X, "Left / Right" };
+				}
 				more[n++] = (struct retro_input_descriptor) { more[i].port, RETRO_DEVICE_ANALOG, RETRO_DEVICE_INDEX_ANALOG_LEFT,
 					RETRO_DEVICE_ID_ANALOG_Y, "Up / Down" };
 			}
