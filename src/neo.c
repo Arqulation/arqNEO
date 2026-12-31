@@ -1119,7 +1119,7 @@ static bool cdLoad(const char* path, const struct NeoConfig* config, char* probl
 		neoUnload();
 		return false;
 	}
-	if (!neoCdOpen(path, problem, size)) {
+	if (!neoCdOpen(config->discImage ? config->discImage : path, problem, size)) {
 		neoUnload();
 		return false;
 	}

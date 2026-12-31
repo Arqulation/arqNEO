@@ -42,8 +42,10 @@ be so.
 
 ## Discs
 
-A Neo Geo CD disc is played as its image: a .cue with its .bin files, a .chd, an .iso, a .ccd or an
-.m3u, or a zip or .7z holding one, read where it is. The BIOS is the model's: `front-sp1.bin` or
+A Neo Geo CD disc is played as its image: a .cue with its .bin files, a .chd, a .ccd, an .iso (a game
+without CD audio), an .mds, an .ecm or an .m3u (its first disc: no game came on two), or a zip or .7z
+holding one. A zip is read where it is and a .7z unpacked into memory, or as the Archives option says. A
+zip is a disc when one of those images is in it, and a cartridge set otherwise. The BIOS is the model's: `front-sp1.bin` or
 `top-sp1.bin` from MAME's neocd.zip, `neocd.bin` from neocdz.zip (the CDZ), and the Universe BIOS's CD
 version from neocdz.zip; or the same files loose in the system folder or its folder `neocd`, under
 MAME's names or other emulators' (`neocd_f.rom`, `neocd_t.rom`, `neocd_z.rom`, `uni-bioscd.rom`...),
@@ -94,7 +96,8 @@ own BIOS can't share a board.
   68000's 64 KB of work RAM (0x100000) is the system RAM, and in the memory map with the Neo Geo CD's
   2 MB program RAM, for RetroAchievements and the frontend's cheat search; a cartridge's
   words are in the host's byte order and a disc's work RAM in the 68000's, each as the core its
-  achievement sets are made with has them.
+  achievement sets are made with has them. The app looks a disc up as a Neo Geo CD game, from any of the
+  disc types and archives above, and a cartridge as an arcade game.
 - **Not here**: the hacks and homebrew that only FinalBurn Neo's lists know (the core takes MAME's
   sets; any other cartridge loads by its files' names), and a debugger beyond the layer switches.
 

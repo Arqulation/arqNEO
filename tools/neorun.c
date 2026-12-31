@@ -296,7 +296,7 @@ int main(int argc, char** argv) {
 	bool quiet = false, timed = false;
 	static struct Press presses[512];
 	int pressCount = 0;
-	struct NeoConfig config = {NEO_SYSTEM_MVS, -1, NULL, NEO_CD_Z, NEO_REGION_USA, false};
+	struct NeoConfig config = {NEO_SYSTEM_MVS, -1, NULL, NEO_CD_Z, NEO_REGION_USA, false, NULL};
 	for (int i = 1; i < argc; i++) {
 		if (!strcmp(argv[i], "-f") && i + 1 < argc) {
 			frames = strtol(argv[++i], NULL, 0);

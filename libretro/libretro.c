@@ -4,13 +4,15 @@
 
 // arqNEO as a libretro core: a set's zip (MAME's split sets, with the parent's zip beside a clone's) or
 // a .neo file, with the BIOS zip beside it or in the frontend's system folder; or a disc (a .cue, .chd,
-// .iso, .ccd or .m3u, or a zip or .7z holding one) on the Neo Geo CD, with its BIOS in the system folder.
+// .ccd, .iso, .mds, .ecm or .m3u, or a zip or .7z holding one) on the Neo Geo CD, with its BIOS in the
+// system folder.
 //
 // The save file is the MVS's battery-backed RAM and the memory card together (neoSaveData), or the Neo
 // Geo CD's internal memory card, which the frontend reads and writes in place. The MVS's calendar starts
 // at the host's local time.
 
 #include "neo.h"
+#include "archive.h"
 #include "files.h"
 #include "hiscore.h"
 #include "libretro.h"
@@ -120,6 +122,12 @@ static struct retro_core_option_v2_definition optionDefinitions[] = {
 		"At 2x the Neo Geo CD's drive reads a game's data twice as fast as the model's own (the CDZ's double "
 		"speed, the others' single), so it loads sooner; CD audio plays as it does.",
 		NULL, "media", { { "1x", "The Model's" }, { "2x", "2x Faster" }, { NULL, NULL } }, "1x" },
+	{ "arq_neo_archives", "Archives", NULL,
+		"How a disc in a .zip or .7z is read. In Place reads it from the archive as it is (a .7z, or a CHD "
+		"inside, goes to RAM). RAM refuses a disc it has no room for; Compressed RAM needs about a quarter "
+		"less. Applies when a game next starts.",
+		NULL, "media", { { "in_place", "In Place" }, { "ram", "RAM" }, { "ram_compressed", "Compressed RAM" },
+			{ "storage", "Storage" }, { NULL, NULL } }, "in_place" },
 	{ "arq_neo_memory_card", "Memory Card", NULL,
 		"A memory card in the slot, kept in the game's save file. Home games save to it; on the MVS it carries "
 		"a player's progress.",
@@ -161,7 +169,7 @@ static struct retro_core_option_v2_category categories[] = {
 	{ "system_performance", "System: Performance", "Fast mode's thread." },
 	{ "video", "Video", "The picture's borders." },
 	{ "input", "Input", "Turbo buttons and button combos." },
-	{ "media", "Media and Saves", "The Neo Geo CD's drive, the memory card and high scores." },
+	{ "media", "Media and Saves", "The Neo Geo CD's drive and archived discs, the memory card and high scores." },
 	{ "advanced", "Advanced", "The sprite limit, and the picture's layers and the sound's channels each on or off." },
 	{ NULL, NULL, NULL },
 };
@@ -221,7 +229,7 @@ static bool showOptions(void) {
 			show = true;
 		} else if (!strcmp(d->key, "arq_neo_threads")) {
 			show = optionIs(environ_cb, "arq_neo_mode", "fast");
-		} else if (!strncmp(d->key, "arq_neo_cd_", 11)) {
+		} else if (!strncmp(d->key, "arq_neo_cd_", 11) || !strcmp(d->key, "arq_neo_archives")) {
 			show = !loaded || disc;
 		} else if (!strcmp(d->key, "arq_neo_memory_card") || !strcmp(d->key, "arq_neo_hiscores")) {
 			show = !loaded || !disc;
@@ -298,8 +306,50 @@ void retro_set_input_state(retro_input_state_t cb) {
 void retro_init(void) {
 }
 
+// A disc's archive, open while the disc is, as the Archives option says.
+static struct Archive* archive;
+
+// The image of the disc whose archive is open, for the app's achievements to read the disc through it too
+// rather than open the archive again; NULL when there's none.
+const char* arqNeoDiscImage(void);
+const char* arqNeoDiscImage(void) {
+	return archive ? archiveImage(archive) : NULL;
+}
+
+static void archiveDone(void) {
+	archiveClose(archive);
+	archive = NULL;
+}
+
+static bool archiveStart(const char* path) {
+	archiveDone();
+	enum ArchiveMode const mode = optionIs(environ_cb, "arq_neo_archives", "ram") ? ARCHIVE_RAM
+		: optionIs(environ_cb, "arq_neo_archives", "ram_compressed") ? ARCHIVE_RAM_COMPRESSED
+		: optionIs(environ_cb, "arq_neo_archives", "storage") ? ARCHIVE_STORAGE : ARCHIVE_IN_PLACE;
+	const char* folder = NULL;
+	if (mode == ARCHIVE_STORAGE && !environ_cb(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &folder)) {
+		folder = NULL;
+	}
+	char text[512];
+	archive = archiveOpen(path, mode, folder, text, sizeof(text));
+	if (!archive) {
+		arqLoadError(environ_cb, log_cb, "arqNEO", "%s", text);
+		return false;
+	}
+	archiveDescribe(archive, text, sizeof(text));
+	if (log_cb) {
+		log_cb(RETRO_LOG_INFO, "arqNEO: %s\n", text);
+	}
+	if (archiveMode(archive) != ARCHIVE_IN_PLACE) {
+		struct retro_message message = { text, 600 };
+		environ_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &message);
+	}
+	return true;
+}
+
 void retro_deinit(void) {
 	neoUnload();
+	archiveDone();
 }
 
 unsigned retro_api_version(void) {
@@ -310,7 +360,7 @@ void retro_get_system_info(struct retro_system_info* info) {
 	memset(info, 0, sizeof(*info));
 	info->library_name = "arqNEO";
 	info->library_version = ARQ_NEO_VERSION;
-	info->valid_extensions = "zip|neo|mvs|cue|chd|iso|ccd|m3u|7z";
+	info->valid_extensions = "zip|neo|mvs|cue|chd|ccd|iso|mds|ecm|m3u|7z";
 	info->need_fullpath = true;
 	info->block_extract = true;
 }
@@ -622,6 +672,9 @@ bool retro_load_game(const struct retro_game_info* game) {
 	bool const isDisc = neoIsDisc(game->path);
 	int const system = isDisc || (!neoIsSlotList(game->path) && optionIs(environ_cb, "arq_neo_system", "aes")) ? NEO_SYSTEM_AES
 		: NEO_SYSTEM_MVS;
+	if (isDisc && archiveIs(game->path) && !archiveStart(game->path)) {
+		return false;
+	}
 	const char* const model = optionValue(environ_cb, "arq_neo_cd_model");
 	const char* const region = optionValue(environ_cb, "arq_neo_cd_region");
 	struct NeoConfig const config = {
@@ -629,6 +682,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 		model && !strcmp(model, "front") ? NEO_CD_FRONT : model && !strcmp(model, "top") ? NEO_CD_TOP : NEO_CD_Z,
 		region && !strcmp(region, "japan") ? NEO_REGION_JAPAN : region && !strcmp(region, "europe") ? NEO_REGION_EUROPE : NEO_REGION_USA,
 		model && !strcmp(model, "universe"),
+		archive ? archiveImage(archive) : NULL,
 	};
 	setClock();
 	setCdSpeed();
@@ -637,6 +691,7 @@ bool retro_load_game(const struct retro_game_info* game) {
 	char problem[1024];
 	if (!neoLoad(game->path, &config, problem, sizeof(problem))) {
 		arqLoadError(environ_cb, log_cb, "arqNEO", "%s", problem);
+		archiveDone();
 		return false;
 	}
 	loaded = true;
@@ -682,6 +737,7 @@ void retro_unload_game(void) {
 	hiscoreStop();
 	loaded = disc = false;
 	neoUnload();
+	archiveDone();
 }
 
 unsigned retro_get_region(void) {

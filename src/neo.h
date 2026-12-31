@@ -77,6 +77,8 @@ struct NeoConfig {
 	int cdModel;               // enum NeoCdModel
 	int cdRegion;              // enum NeoCdRegion
 	bool cdUniverse;           // the Universe BIOS's CD version, on the CDZ, when it's found
+	const char* discImage;     // the image of a disc whose archive is open (Arqulators' archive.h), read in place
+	                           // of the path, beside which the BIOS is still looked for; NULL to read the path
 };
 
 // Loads the cartridge at path (a set's zip, or a .neo file) and the system's BIOS; false with the reason
@@ -90,8 +92,8 @@ struct NeoConfig {
 bool neoLoad(const char* path, const struct NeoConfig* config, char* problem, size_t size);
 // Whether path is a multi-slot list (by its name), for a frontend to pick the MVS before neoLoad.
 bool neoIsSlotList(const char* path);
-// Whether path is a disc (a .cue, .chd, .iso, .ccd or .m3u, or a .zip or .7z holding one), which
-// neoLoad plays on the Neo Geo CD.
+// Whether path is a disc, which neoLoad plays on the Neo Geo CD: a .cue, .chd, .ccd, .iso, .mds, .ecm or
+// .m3u; a .zip with one of those in it (a cartridge set's holds ROMs only); or any .7z (a set is never one).
 bool neoIsDisc(const char* path);
 // Whether the loaded game is a disc.
 bool neoIsCd(void);

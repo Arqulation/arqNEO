@@ -15,9 +15,9 @@ set(APP_COMMENT "SNK Neo Geo and Neo Geo CD emulator")
 set(APP_MIME application/zip application/x-cue application/x-chd application/x-7z-compressed)
 # The screen: the window is a multiple of it.
 set(APP_WINDOW 320 224)
-# The game list's files: each set is a zip, or a .neo or .mvs file; a disc is a cue, chd, iso, ccd or
-# m3u, or a zip or 7z holding one. The core opens archives itself, so none is looked inside here.
-set(APP_EXTENSIONS zip neo mvs cue chd iso ccd m3u 7z)
+# The game list's files: each set is a zip, or a .neo or .mvs file; a disc is a cue, chd, ccd,
+# iso, mds, ecm or m3u, or a zip or 7z holding one. The core opens archives itself, so none is looked inside here.
+set(APP_EXTENSIONS zip neo mvs cue chd ccd iso mds ecm m3u 7z)
 set(APP_ARCHIVED)
 # The systems: each one's key (its folder setting is <key>_folder), name, and the folder names it's
 # found by in the Games folder (its key and these, any case). The keys are ROCKNIX's and ES-DE's folders.

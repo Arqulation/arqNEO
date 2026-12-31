@@ -83,6 +83,7 @@ endif()
 option(ARQ_NEO_APP "Build arq_neo, the standalone SDL2 app" OFF)
 if(ARQ_NEO_APP)
 	arqulators_app(arq_neo-app DESCRIPTOR ${CMAKE_CURRENT_SOURCE_DIR}/app.cmake
-		SOURCES libretro/libretro.c libretro/hiscore.c app/hooks.c INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro
+		SOURCES libretro/libretro.c libretro/hiscore.c app/hooks.c arqulators/app/hooks/cdreader.c
+		INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/libretro
 		LIBS arq_neo arqulators-libretro)
 endif()

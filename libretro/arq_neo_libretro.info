@@ -1,6 +1,6 @@
 display_name = "SNK - Neo Geo (arqNEO)"
 authors = "Magnominus"
-supported_extensions = "zip|neo|mvs|cue|chd|iso|ccd|m3u|7z"
+supported_extensions = "zip|neo|mvs|cue|chd|ccd|iso|mds|ecm|m3u|7z"
 corename = "arqNEO"
 manufacturer = "SNK"
 categories = "Emulator"
