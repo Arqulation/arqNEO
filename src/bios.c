@@ -24,14 +24,23 @@ void neoBiosFree(struct NeoBios* b) {
 	memset(b, 0, sizeof(*b));
 }
 
-// The zip named so (its name's CRC) beside the game or in the system folder.
+// The zip named so (its name's CRC) beside the game, in the system folder or in its folder fbneo.
 static bool openNamed(struct NeoZip* z, const char* name, const char* gamePath, const char* systemFolder) {
 	char path[4096 + 256];
 	uint32_t const crc = neoNameCrc(name, strlen(name));
 	if (gamePath && neoZipFindBeside(gamePath, crc, path, sizeof(path)) && neoZipOpen(z, path)) {
 		return true;
 	}
-	return systemFolder && *systemFolder && neoZipFindIn(systemFolder, crc, path, sizeof(path)) && neoZipOpen(z, path);
+	if (!systemFolder || !*systemFolder) {
+		return false;
+	}
+	if (neoZipFindIn(systemFolder, crc, path, sizeof(path)) && neoZipOpen(z, path)) {
+		return true;
+	}
+	// Where FinalBurn Neo's core looks as well.
+	char folder[4096];
+	snprintf(folder, sizeof(folder), "%s/fbneo", systemFolder);
+	return neoZipFindIn(folder, crc, path, sizeof(path)) && neoZipOpen(z, path);
 }
 
 // A file by its CRC (its name only as a fallback), malloc'd; NULL for none.
